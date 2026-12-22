@@ -1,0 +1,57 @@
+name: verify-apks
+
+# اختبار حقيقي: يفتح محاكي أندرويد arm64 على ماك M1 (GitHub runner)
+# ويثبّت الـAPK ويتأكد إن اللعبة بتفتح فعلًا، ويرفع logcat + سكرين شوت.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  install-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 34]          # أندرويد ١١ و ١٤ — يتأكد إن minSdk 24 شغال على القديم والجديد
+    runs-on: macos-14          # Apple Silicon = arm64 → بيشغّل صور arm64-v8a
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: تنزيل الـAPKs من الـrelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apks
+          gh release download verify-apks --repo "${{ github.repository }}" \
+             --pattern "*.apk" --dir apks || echo "مفيش assets"
+          ls -l apks
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: تشغيل المحاكي + التثبيت
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: arm64-v8a
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: bash ci/install_test.sh
+
+      - name: ارفع النتايج
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-report-api${{ matrix.api }}
+          path: |
+            out/
+          if-no-files-found: warn
