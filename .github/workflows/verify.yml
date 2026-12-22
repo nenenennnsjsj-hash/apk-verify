@@ -87,9 +87,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4
-          script: |
-            bash ci/offline_test.sh apks || true
-            [ -d bundles ] && [ -n "$(ls -A bundles 2>/dev/null)" ] && bash ci/original_split_test.sh || true
+          script: bash ci/split_variants.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: report-offline, path: out/, if-no-files-found: warn}
