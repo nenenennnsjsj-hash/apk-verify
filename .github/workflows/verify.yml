@@ -36,11 +36,20 @@ jobs:
   emu-x86:
     needs: fetch
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: apks, path: apks}
+      - name: تشغيل KVM (أو TCG كبديل)
+        run: |
+          ls -l /dev/kvm || true
+          grep -cE '(vmx|svm)' /proc/cpuinfo || true
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          ls -l /dev/kvm || true
+          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; echo "⚠️ مفيش KVM → TCG"; fi
       - name: بناء نسخ اختبار x86_64 (نفس المانيفست + مكتبات stub)
         run: bash ci/make_stub_apks.sh
       - name: محاكي x86_64 (API 34)
@@ -52,6 +61,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          emulator-boot-timeout: 900
           script: |
             bash ci/install_test.sh apks
             bash ci/install_test.sh stubs
