@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # تثبيت + تشغيل + logcat + سكرين شوت على المحاكي
 set -u
+DIR=${1:-apks}
 mkdir -p out
-S=out/SUMMARY.txt; : > "$S"
+S=out/SUMMARY.txt; : >> "$S"
 SDK=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
 BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)
 adb shell settings put global verifier_verify_adb_installs 0 || true
 echo "الجهاز: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')" | tee -a "$S"
 echo "SDK: $(adb shell getprop ro.build.version.sdk | tr -d '\r')" | tee -a "$S"
 
-for f in apks/*.apk; do
+for f in "$DIR"/*.apk; do
   name=$(basename "$f" .apk)
   pkg=$("$BT/aapt2" dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
-  echo "════ $name → $pkg" | tee -a "$S"
+  echo "════ [$DIR] $name → $pkg" | tee -a "$S"
   adb install -r -g "$f" > "out/$name.install.log" 2>&1
   rc=$?
   if [ $rc -ne 0 ]; then
