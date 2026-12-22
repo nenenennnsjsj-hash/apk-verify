@@ -38,7 +38,7 @@ jobs:
         run: |
           mkdir -p bundles apks
           gh release download control --repo "${{ github.repository }}" --pattern "*.apks" -D bundles || true
-          gh release download control --repo "${{ github.repository }}" --pattern "*-control.apk" -D apks || true
+          gh release download control --repo "${{ github.repository }}" --pattern "*.apk" -D apks || true
           ls -lR bundles apks | head -20
       - name: محاكي — كنترول (دمج مسطّح + split install)
         uses: reactivecircus/android-emulator-runner@v2
