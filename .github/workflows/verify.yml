@@ -38,7 +38,7 @@ jobs:
         run: |
           mkdir -p bundles apks
           gh release download control --repo "${{ github.repository }}" --pattern "*.apks" -D bundles || true
-          gh release download nopairip --repo "${{ github.repository }}" --pattern "*.apk" -D apks || true
+          gh release download licpatch --repo "${{ github.repository }}" --pattern "*.apk" -D apks || true
           ls -lR bundles apks | head -20
       - name: محاكي — كنترول (دمج مسطّح + split install)
         uses: reactivecircus/android-emulator-runner@v2
@@ -73,7 +73,7 @@ jobs:
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           mkdir -p apks
-          gh release download nopairip --repo "${{ github.repository }}" --pattern "*.apk" -D apks
+          gh release download licpatch --repo "${{ github.repository }}" --pattern "*.apk" -D apks
           mkdir -p bundles
           gh release download control --repo "${{ github.repository }}" --pattern "*.apks" -D bundles || true
           ls -l apks bundles
@@ -87,7 +87,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4
-          script: bash ci/split_variants.sh || true
+          script: bash ci/offline_test.sh apks || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: report-offline, path: out/, if-no-files-found: warn}
