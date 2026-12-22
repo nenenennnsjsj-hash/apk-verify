@@ -8,6 +8,10 @@ SDK=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
 BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)
 
 echo "════════ اختبار الأوفلاين ════════" | tee -a "$S"
+echo "-- تسريع/عتاد:" | tee -a "$S"
+{ ls -l /dev/kvm 2>&1 | sed 's/^/   kvm: /'; } | tee -a "$S"
+"$SDK"/emulator/emulator -accel-check 2>&1 | head -3 | sed 's/^/   accel: /' | tee -a "$S"
+echo "   ram=$(adb shell cat /proc/meminfo | head -1 | tr -d '\r') · cores=$(adb shell nproc | tr -d '\r')" | tee -a "$S"
 # ١) طفّي كل حاجة
 adb shell cmd connectivity airplane-mode enable 2>/dev/null || adb shell settings put global airplane_mode_on 1 || true
 adb shell svc wifi disable 2>/dev/null || true
@@ -40,7 +44,7 @@ for f in "$DIR"/*.apk; do
   adb logcat -c || true
   [ -n "$act" ] && adb shell am start -n "$act" >> "$L" 2>&1 || true
   alive=1
-  for i in 1 2 3 4 5 6; do
+  for i in 1 2 3 4 5 6 7 8; do
     sleep 15
     adb shell pidof "$pkg" >/dev/null 2>&1 || { alive=0; echo "   💀 مات عند ${i}×15 ثانية" | tee -a "$S"; break; }
   done
