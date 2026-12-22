@@ -57,6 +57,39 @@ jobs:
         if: always()
         with: {name: report-control, path: out/, if-no-files-found: warn}
 
+  offline:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: تشغيل KVM (أو TCG)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; fi
+      - name: تحميل النسخ (نفس اسم الباكدج)
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          mkdir -p apks
+          gh release download norename --repo "${{ github.repository }}" --pattern "*.apk" -D apks
+          ls -l apks
+      - name: محاكي أوفلاين (API 34)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -netdelay none -netspeed full
+          script: bash ci/offline_test.sh apks || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: report-offline, path: out/, if-no-files-found: warn}
+
   static:
     needs: fetch
     runs-on: ubuntu-latest
