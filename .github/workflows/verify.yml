@@ -74,7 +74,9 @@ jobs:
         run: |
           mkdir -p apks
           gh release download norename --repo "${{ github.repository }}" --pattern "*.apk" -D apks
-          ls -l apks
+          mkdir -p bundles
+          gh release download control --repo "${{ github.repository }}" --pattern "*.apks" -D bundles || true
+          ls -l apks bundles
       - name: محاكي أوفلاين (API 34)
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -84,8 +86,10 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-boot-timeout: 900
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -netdelay none -netspeed full
-          script: bash ci/offline_test.sh apks || true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4
+          script: |
+            bash ci/offline_test.sh apks || true
+            [ -d bundles ] && [ -n "$(ls -A bundles 2>/dev/null)" ] && bash ci/original_split_test.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: report-offline, path: out/, if-no-files-found: warn}
