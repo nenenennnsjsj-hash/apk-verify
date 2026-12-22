@@ -15,6 +15,8 @@ for f in "$DIR"/*.apk; do
   echo "════ [$DIR] $name → $pkg" | tee -a "$S"
   # شيل أي نسخة قديمة بتوقيع مختلف (ده كان بيعمل UPDATE_INCOMPATIBLE)
   adb uninstall "$pkg" >> "out/$name.install.log" 2>&1 || true
+  adb uninstall "$pkg.mod" >> "out/$name.install.log" 2>&1 || true
+  adb shell pm uninstall --user 0 "$pkg" >> "out/$name.install.log" 2>&1 || true
   adb install -r -g "$f" >> "out/$name.install.log" 2>&1
   if ! grep -q "Success" "out/$name.install.log"; then
     echo "   ❌ فشل التثبيت:" | tee -a "$S"
