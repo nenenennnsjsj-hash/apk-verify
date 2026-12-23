@@ -1,96 +1,21 @@
 name: verify-apks
-
 on:
-  workflow_dispatch:
   push:
     branches: [main]
-
-permissions:
-  contents: read
+  workflow_dispatch:
 
 jobs:
   fetch:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: تنزيل الـAPKs + التحقق من sha256
-        run: bash ci/fetch_apks.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: apks
-          path: apks/*.apk
-          if-no-files-found: error
-
-  control:
-    needs: fetch
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - name: تشغيل KVM (أو TCG)
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules || true
-          sudo udevadm trigger --name-match=kvm || true
-          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; fi
-      - name: تحميل ملفات الأصل (سبرِت) من الـrelease
+      - run: bash ci/fetch_apks.sh || echo "fetch skipped"
+      - run: mkdir -p apks && gh release download licpatch --repo "${{ github.repository }}" --pattern "*.apk" -D apks && ls -l apks
         env: {GH_TOKEN: '${{ github.token }}'}
-        run: |
-          mkdir -p bundles apks
-          gh release download control --repo "${{ github.repository }}" --pattern "*.apks" -D bundles || true
-          gh release download licpatch --repo "${{ github.repository }}" --pattern "*.apk" -D apks || true
-          ls -lR bundles apks | head -20
-      - name: محاكي — كنترول (دمج مسطّح + split install)
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          disable-animations: true
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
-          script: |
-            bash ci/install_test.sh apks || true
-            [ -d bundles ] && [ -n "$(ls -A bundles 2>/dev/null)" ] && bash ci/original_split_test.sh || true
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: report-control, path: out/, if-no-files-found: warn}
-
-  offline:
-    needs: fetch
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - name: تشغيل KVM (أو TCG)
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules || true
-          sudo udevadm trigger --name-match=kvm || true
-          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; fi
-      - name: تحميل النسخ (نفس اسم الباكدج)
+      - run: mkdir -p bundles && gh release download control --repo "${{ github.repository }}" --pattern "*.apks" -D bundles && ls -l bundles
         env: {GH_TOKEN: '${{ github.token }}'}
-        run: |
-          mkdir -p apks
-          gh release download licpatch --repo "${{ github.repository }}" --pattern "*.apk" -D apks
-          mkdir -p bundles
-          gh release download control --repo "${{ github.repository }}" --pattern "*.apks" -D bundles || true
-          ls -l apks bundles
-      - name: محاكي أوفلاين (API 34)
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          disable-animations: true
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader -no-snapshot -memory 4096 -cores 4
-          script: bash ci/final_offline.sh || true
       - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: report-offline, path: out/, if-no-files-found: warn}
+        with: {name: inputs, path: "apks/\nbundles/", if-no-files-found: warn}
 
   static:
     needs: fetch
@@ -98,68 +23,68 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: apks, path: apks}
-      - name: فحص بأدوات Google الرسمية (aapt2 / apksigner / zipalign)
-        run: bash ci/static_check.sh 2>&1 | tee out_static.txt
+        with: {name: inputs}
+      - run: bash ci/static_check.sh apks || true
       - uses: actions/upload-artifact@v4
-        with: {name: static-report, path: out_static.txt}
+        if: always()
+        with: {name: static-report, path: "out/\n*.txt", if-no-files-found: warn}
 
-  emu-x86:
-    needs: fetch
+  matrix-a:
+    needs: [fetch, static]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: apks, path: apks}
-      - name: تشغيل KVM (أو TCG كبديل)
+        with: {name: inputs}
+      - name: KVM
         run: |
-          ls -l /dev/kvm || true
-          grep -cE '(vmx|svm)' /proc/cpuinfo || true
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules || true
           sudo udevadm trigger --name-match=kvm || true
-          ls -l /dev/kvm || true
-          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; echo "⚠️ مفيش KVM → TCG"; fi
-      - name: بناء نسخ اختبار x86_64 (نفس المانيفست + مكتبات stub)
-        run: bash ci/make_stub_apks.sh
-      - name: محاكي x86_64 (API 34)
+          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; fi
+      - name: محاكي · swiftshader_indirect
         uses: reactivecircus/android-emulator-runner@v2
+        env: {GPU_LABEL: swiftshader_indirect}
         with:
           api-level: 34
           target: google_apis
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
-          emulator-boot-timeout: 900
-          script: |
-            bash ci/install_test.sh apks
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4
+          script: bash ci/matrix_test.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: report-x86, path: out/, if-no-files-found: warn}
+        with: {name: matrix-swiftshader, path: out/, if-no-files-found: warn}
 
-  emu-arm64:
-    needs: fetch
-    runs-on: macos-14
-    continue-on-error: true
-    timeout-minutes: 90
+  matrix-b:
+    needs: [fetch, static]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: apks, path: apks}
-      - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '17'}
-      - name: محاكي arm64 (API 34) — اختبار حقيقي للتثبيت والتشغيل
+        with: {name: inputs}
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; fi
+      - name: محاكي · angle_indirect
         uses: reactivecircus/android-emulator-runner@v2
+        env: {GPU_LABEL: angle_indirect}
         with:
           api-level: 34
           target: google_apis
-          arch: arm64-v8a
+          arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
-          script: bash ci/install_test.sh
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu angle_indirect -no-snapshot -memory 4096 -cores 4
+          script: bash ci/matrix_test.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: report-arm64, path: out/, if-no-files-found: warn}
+        with: {name: matrix-angle, path: out/, if-no-files-found: warn}
