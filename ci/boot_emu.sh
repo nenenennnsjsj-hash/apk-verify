@@ -16,7 +16,11 @@ echo "── avdmanager=$AVDM"; echo "── sdkmanager=$SDKM"
 [ -n "$AVDM" ] || { echo "❌ مفيش avdmanager"; exit 0; }
 if [ -n "$SDKM" ]; then yes | "$SDKM" --licenses >/dev/null 2>&1 || true; "$SDKM" "system-images;android-${API};${IMG};x86_64" >/dev/null 2>&1 || true; fi
 echo no | "$AVDM" create avd -n "$NAME" -k "system-images;android-${API};${IMG};x86_64" -d pixel_6 --force 2>&1 | tail -3
-CFG=$HOME/.android/avd/$NAME.avd/config.ini
+echo "── AVD home: ${ANDROID_AVD_HOME:-غير محدد} · SDK_HOME: ${ANDROID_SDK_HOME:-غير محدد}"
+"$AVDM" list avd 2>&1 | head -12
+CFG=$(find "$HOME" "${ANDROID_AVD_HOME:-/nonexistent}" "${ANDROID_SDK_HOME:-/nonexistent}" "$SDK" -maxdepth 7 -name config.ini -path "*avd*" 2>/dev/null | head -5 | grep -i "$NAME" | head -1)
+[ -n "$CFG" ] || CFG=$("$AVDM" list avd 2>/dev/null | sed -n 's/.*Path: \(.*\)\/config.ini/\1\/config.ini/p' | head -1)
+echo "── CFG=$CFG"
 if [ -f "$CFG" ]; then
   sed -i 's/^hw.gpu.enabled=.*/hw.gpu.enabled=yes/' "$CFG"; grep -q '^hw.gpu.enabled' "$CFG" || echo 'hw.gpu.enabled=yes' >> "$CFG"
   sed -i "s/^hw.gpu.mode=.*/hw.gpu.mode=${GPU_MODE}/" "$CFG"; grep -q '^hw.gpu.mode' "$CFG" || echo "hw.gpu.mode=${GPU_MODE}" >> "$CFG"
