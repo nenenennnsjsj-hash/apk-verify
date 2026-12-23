@@ -1,0 +1,39 @@
+name: verify-links
+on:
+  workflow_dispatch: {}
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+    - name: qu.ax — تنزيل عكسي + sha256 (IP مستقل)
+      run: |
+        set -e
+        sz=$(curl -sL --http1.1 -o sp.zip -w '%{size_download}' 'https://qu.ax/x/sxcu0.zip')
+        echo "Spider zip: $sz بايت"
+        test "$sz" = "157571392"
+        echo "7fd2852c57d1bb196ea6fa560ae8fd136dce3b2556bb5bdfc420e15e96e64f6c  sp.zip" | sha256sum -c -
+        unzip -t sp.zip > /dev/null && echo "ZIP CRC ✅"
+        mkdir -p spx && unzip -j -o sp.zip -d spx
+        echo "c6a24dc20769d3d28e28721fabdb137ed3c6608cf7bccff2026b72629e589c19  spx/SpiderFuser-SANDBOX-E-final.apk" | sha256sum -c -
+        sz2=$(curl -sL --http1.1 -o idle.zip -w '%{size_download}' 'https://qu.ax/x/a8aQl.zip')
+        echo "Idle zip: $sz2 بايت"
+        test "$sz2" = "113180152"
+        echo "f8ebc8c5bec7e053997ca64b0df8ae97275aa8f12b09cd20c0228fc9369b104b  idle.zip" | sha256sum -c -
+        unzip -t idle.zip > /dev/null && echo "ZIP CRC ✅"
+        mkdir -p idx && unzip -j -o idle.zip -d idx
+        echo "4b7b68246684f3f13e5cf5ae62ab5e8c19ceec7edba680ae948fcbbef40d4851  idx/IdleGuy-MY-EDITION-E-final.apk" | sha256sum -c -
+        echo "PASS: الروابط شغالة من شبكة GitHub والملفات مطابقة بايت-ببايت"
+    - name: الريليز — تنزيل الأصول والتحقق
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -e
+        gh release download E-final -R "${{ github.repository }}" -D rel
+        cd rel
+        echo "c6a24dc20769d3d28e28721fabdb137ed3c6608cf7bccff2026b72629e589c19  SpiderFuser-SANDBOX-E-final.apk" | sha256sum -c -
+        echo "4b7b68246684f3f13e5cf5ae62ab5e8c19ceec7edba680ae948fcbbef40d4851  IdleGuy-MY-EDITION-E-final.apk" | sha256sum -c -
+        echo "PASS: أصول الريليز مطابقة"
