@@ -29,37 +29,8 @@ jobs:
         if: always()
         with: {name: static-report, path: "out/\n*.txt", if-no-files-found: warn}
 
-  matrix-a:
-    needs: [fetch, static]
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: inputs}
-      - name: KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules || true
-          sudo udevadm trigger --name-match=kvm || true
-          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; fi
-      - name: محاكي · swiftshader_indirect
-        uses: reactivecircus/android-emulator-runner@v2
-        env: {GPU_LABEL: swiftshader_indirect}
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          disable-animations: true
-          emulator-boot-timeout: 1200
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4
-          script: bash ci/matrix_test.sh || true
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: matrix-swiftshader, path: out/, if-no-files-found: warn}
 
-  gles:
+  gpu-a:
     needs: [fetch, static]
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -72,21 +43,73 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules || true
           sudo udevadm trigger --name-match=kvm || true
-          if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; fi
-      - name: محاكي · GLESDynamicVersion + Vulkan
-        uses: reactivecircus/android-emulator-runner@v2
-        env: {GPU_LABEL: swiftshader_indirect+GLESDynamicVersion}
+      - uses: reactivecircus/android-emulator-runner@v2
+        env: {GPU_LABEL: "google_apis-API34-swiftshader_indirect"}
         with:
           api-level: 34
           target: google_apis
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-boot-timeout: 1200
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -feature GLESDynamicVersion,Vulkan -no-snapshot -memory 4096 -cores 4
-          script: |
-            adb shell dumpsys SurfaceFlinger | grep -i -m3 "GLES" | tee -a out/gles.txt || true
-            bash ci/final_offline.sh || true
+          emulator-boot-timeout: 1500
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4
+          script: bash ci/gpu_probe.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: gles-report, path: out/, if-no-files-found: warn}
+        with: {name: gpu-a, path: out/, if-no-files-found: warn}
+
+  gpu-b:
+    needs: [fetch, static]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: inputs}
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+      - uses: reactivecircus/android-emulator-runner@v2
+        env: {GPU_LABEL: "google_apis-API31-swiftshader_indirect"}
+        with:
+          api-level: 31
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 1500
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4
+          script: bash ci/gpu_probe.sh || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: gpu-b, path: out/, if-no-files-found: warn}
+
+  gpu-c:
+    needs: [fetch, static]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: inputs}
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+      - uses: reactivecircus/android-emulator-runner@v2
+        env: {GPU_LABEL: "google_atd-API33-swiftshader_indirect"}
+        with:
+          api-level: 33
+          target: google_atd
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 1500
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4
+          script: bash ci/gpu_probe.sh || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: gpu-c, path: out/, if-no-files-found: warn}
