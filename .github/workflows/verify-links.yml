@@ -12,14 +12,14 @@ jobs:
     - name: qu.ax — تنزيل عكسي + sha256 (IP مستقل)
       run: |
         set -e
-        sz=$(curl -sL --http1.1 -o sp.zip -w '%{size_download}' 'https://qu.ax/x/sxcu0.zip')
+        sz=$(curl -sL --http1.1 -A 'Mozilla/5.0 (Linux; Android 13)' -e 'https://qu.ax/sxcu0' -o sp.zip -w '%{size_download}' 'https://qu.ax/x/sxcu0.zip')
         echo "Spider zip: $sz بايت"
         test "$sz" = "157571392"
         echo "7fd2852c57d1bb196ea6fa560ae8fd136dce3b2556bb5bdfc420e15e96e64f6c  sp.zip" | sha256sum -c -
         unzip -t sp.zip > /dev/null && echo "ZIP CRC ✅"
         mkdir -p spx && unzip -j -o sp.zip -d spx
         echo "c6a24dc20769d3d28e28721fabdb137ed3c6608cf7bccff2026b72629e589c19  spx/SpiderFuser-SANDBOX-E-final.apk" | sha256sum -c -
-        sz2=$(curl -sL --http1.1 -o idle.zip -w '%{size_download}' 'https://qu.ax/x/a8aQl.zip')
+        sz2=$(curl -sL --http1.1 -A 'Mozilla/5.0 (Linux; Android 13)' -e 'https://qu.ax/a8aQl' -o idle.zip -w '%{size_download}' 'https://qu.ax/x/a8aQl.zip')
         echo "Idle zip: $sz2 بايت"
         test "$sz2" = "113180152"
         echo "f8ebc8c5bec7e053997ca64b0df8ae97275aa8f12b09cd20c0228fc9369b104b  idle.zip" | sha256sum -c -
