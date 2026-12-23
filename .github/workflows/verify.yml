@@ -31,10 +31,11 @@ jobs:
 
 
 
+
   gpu-a:
     needs: [fetch, static]
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -44,20 +45,9 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules || true
           sudo udevadm trigger --name-match=kvm || true
-      - name: AVD بـGPU مفعّل (swiftshader_indirect)
-        run: bash ci/avd_gpu.sh swiftshader_indirect 34 google_apis gpu-a
-      - uses: reactivecircus/android-emulator-runner@v2
-        env: {GPU_LABEL: "google_apis-API34-swiftshader_indirect-gpuyes"}
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          avd-name: gpu-a
-          disable-animations: true
-          emulator-boot-timeout: 1500
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
-          script: bash ci/gpu_probe.sh || true
+      - name: إقلاع يدوي · angle_indirect
+        env: {GPU_MODE: angle_indirect, API: "34", IMG: "google_apis", AVD_NAME: gpu-a, ANDROID_SDK_ROOT: '/usr/local/lib/android/sdk'}
+        run: bash ci/boot_emu.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: gpu-a, path: out/, if-no-files-found: warn}
@@ -65,7 +55,7 @@ jobs:
   gpu-b:
     needs: [fetch, static]
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -75,51 +65,9 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules || true
           sudo udevadm trigger --name-match=kvm || true
-      - name: AVD بـGPU مفعّل (angle_indirect)
-        run: bash ci/avd_gpu.sh angle_indirect 34 google_apis gpu-b
-      - uses: reactivecircus/android-emulator-runner@v2
-        env: {GPU_LABEL: "google_apis-API34-angle_indirect-gpuyes"}
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          avd-name: gpu-b
-          disable-animations: true
-          emulator-boot-timeout: 1500
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu angle_indirect -no-snapshot
-          script: bash ci/gpu_probe.sh || true
+      - name: إقلاع يدوي · swiftshader_indirect
+        env: {GPU_MODE: swiftshader_indirect, API: "34", IMG: "google_apis", AVD_NAME: gpu-b, ANDROID_SDK_ROOT: '/usr/local/lib/android/sdk'}
+        run: bash ci/boot_emu.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: gpu-b, path: out/, if-no-files-found: warn}
-
-  gpu-c:
-    needs: [fetch, static]
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: inputs}
-      - name: KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules || true
-          sudo udevadm trigger --name-match=kvm || true
-      - name: AVD بـGPU مفعّل (swiftshader_indirect)
-        run: bash ci/avd_gpu.sh swiftshader_indirect 33 google_atd gpu-c
-      - uses: reactivecircus/android-emulator-runner@v2
-        env: {GPU_LABEL: "google_atd-API33-swiftshader_indirect-gpuyes"}
-        with:
-          api-level: 33
-          target: google_atd
-          arch: x86_64
-          profile: pixel_6
-          avd-name: gpu-c
-          disable-animations: true
-          emulator-boot-timeout: 1500
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -feature GLESDynamicVersion
-          script: bash ci/gpu_probe.sh || true
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: gpu-c, path: out/, if-no-files-found: warn}
