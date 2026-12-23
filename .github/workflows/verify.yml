@@ -59,7 +59,7 @@ jobs:
         if: always()
         with: {name: matrix-swiftshader, path: out/, if-no-files-found: warn}
 
-  matrix-b:
+  gles:
     needs: [fetch, static]
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -73,9 +73,9 @@ jobs:
           sudo udevadm control --reload-rules || true
           sudo udevadm trigger --name-match=kvm || true
           if [ ! -e /dev/kvm ]; then echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"; fi
-      - name: محاكي · angle_indirect
+      - name: محاكي · GLESDynamicVersion + Vulkan
         uses: reactivecircus/android-emulator-runner@v2
-        env: {GPU_LABEL: angle_indirect}
+        env: {GPU_LABEL: swiftshader_indirect+GLESDynamicVersion}
         with:
           api-level: 34
           target: google_apis
@@ -83,8 +83,10 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-boot-timeout: 1200
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu angle_indirect -no-snapshot -memory 4096 -cores 4
-          script: bash ci/matrix_test.sh || true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -feature GLESDynamicVersion,Vulkan -no-snapshot -memory 4096 -cores 4
+          script: |
+            adb shell dumpsys SurfaceFlinger | grep -i -m3 "GLES" | tee -a out/gles.txt || true
+            bash ci/final_offline.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: matrix-angle, path: out/, if-no-files-found: warn}
+        with: {name: gles-report, path: out/, if-no-files-found: warn}
