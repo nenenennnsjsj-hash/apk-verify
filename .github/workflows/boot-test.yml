@@ -36,9 +36,14 @@ jobs:
           pgrep -af qemu | head -2 || { echo "❌ المحاكي مات مبكرًا — emu.log:"; tail -50 emu.log; exit 1; }
           adb wait-for-device
           BOOTED=0
-          for i in $(seq 1 40); do
+          for i in $(seq 1 50); do
             b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
             if [ "$b" = "1" ]; then echo "الإقلاع اكتمل بعد $i × 20 ثانية"; BOOTED=1; break; fi
+            if [ $((i % 3)) -eq 0 ]; then
+              adb devices | tail -3
+              echo "--- emu.log آخر سطرين:"; tail -2 emu.log | grep -avE "^\s*$" || true
+            fi
+            if [ $((i % 6)) -eq 0 ]; then adb kill-server; sleep 2; adb start-server; fi
             sleep 20
           done
           [ "$BOOTED" = "1" ] || { echo "❌ ما قلعش"; tail -30 emu.log; exit 1; }
