@@ -14,11 +14,8 @@ jobs:
           - name: spider
             url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/SpiderFuser-SANDBOX-OFFLINE-v2.apk'
             pkg: 'com.rusergames.spiderfuser'
-          - name: idle-control
-            url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-control.apk'
-            pkg: 'com.heatherglade.idleguy'
-          - name: idle-v8
-            url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-MY-EDITION-OFFLINE-v8.apk'
+          - name: idle-v9
+            url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-MY-EDITION-OFFLINE-v9.apk'
             pkg: 'com.heatherglade.idleguy'
     steps:
       - name: صلاحيات KVM (طريقة الريبو المجرّبة)
