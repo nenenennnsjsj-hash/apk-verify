@@ -5,8 +5,8 @@ permissions:
   contents: read
 jobs:
   boot:
-    runs-on: macos-14
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -21,29 +21,28 @@ jobs:
       - name: تنزيل الـAPK من الريليز
         run: |
           curl -sL -o app.apk '${{ matrix.url }}'
-          ls -la app.apk && shasum -a 256 app.apk
-      - name: محاكي ARM64 حقيقي (Apple Silicon — تسريع HVF)
+          ls -la app.apk && sha256sum app.apk
+      - name: محاكي x86_64 بتسريع KVM + ترجمة ARM مدمجة
         run: |
-          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          sdkmanager 'system-images;android-30;default;arm64-v8a' 'emulator' > /dev/null 2>&1 || \
-            $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'system-images;android-30;default;arm64-v8a' 'emulator' > /dev/null 2>&1 || true
-          echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n test -k 'system-images;android-30;default;arm64-v8a' -d pixel_5 --force > /dev/null 2>&1
-          nohup $ANDROID_HOME/emulator/emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emu.log 2>&1 &
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH
+          echo "KVM: $(ls -la /dev/kvm 2>&1)"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager 'system-images;android-30;google_apis;x86_64' 'emulator' > /dev/null 2>&1
+          echo no | avdmanager create avd -n test -k 'system-images;android-30;google_apis;x86_64' -d pixel_5 --force > /dev/null 2>&1
+          nohup emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emu.log 2>&1 &
           adb wait-for-device
-          echo "الجهاز ظهر — نستنى الإقلاع الكامل (حتى 30 دقيقة)…"
           BOOTED=0
-          for i in $(seq 1 60); do
+          for i in $(seq 1 40); do
             b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-            if [ "$b" = "1" ]; then echo "الإقلاع اكتمل بعد $i × 30 ثانية"; BOOTED=1; break; fi
-            sleep 30
+            if [ "$b" = "1" ]; then echo "الإقلاع اكتمل بعد $i × 20 ثانية"; BOOTED=1; break; fi
+            sleep 20
           done
-          [ "$BOOTED" = "1" ] || { echo "❌ المحاكي ما قلعش"; tail -30 emu.log; exit 1; }
-          adb shell getprop ro.product.cpu.abi
+          [ "$BOOTED" = "1" ] || { echo "❌ ما قلعش"; tail -30 emu.log; exit 1; }
+          adb shell getprop ro.product.cpu.abilist
       - name: تثبيت + تشغيل + مراقبة 12 دقيقة
         run: |
           adb install -r app.apk 2>&1 | tee install.log
-          adb shell pm list packages | grep ${{ matrix.pkg }} && echo "✅ الحزمة اتسجلت في النظام" || echo "❌ الحزمة مش موجودة"
+          adb shell pm list packages | grep ${{ matrix.pkg }} && echo "✅ الحزمة اتسجلت" || echo "❌ الحزمة مش موجودة"
           adb logcat -c
           adb shell monkey -p ${{ matrix.pkg }} -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1 || true
           sleep 10
@@ -59,12 +58,11 @@ jobs:
       - name: تحليل اللوج
         run: |
           echo "══ مؤشرات Unity ══"
-          (grep -aiE "Unity|il2cpp" logcat_full.log | head -15) || echo "مفيش سطور Unity"
+          (grep -aiE "Unity|il2cpp" logcat_full.log | head -15) || echo "مفيش"
           echo "══ أعطال؟ ══"
-          (grep -aiE "FATAL|SIGSEGV|ANR in|Force finishing" logcat_full.log | head -10) || echo "✅ مفيش أعطال مسجلة"
-          echo "══ سطور الشبكة ══"
-          (grep -aiE "UnknownHost|SocketTimeout|ENETUNREACH|permission.*INTERNET" logcat_full.log | head -10) || true
-          echo "══ اللوج: $(wc -l < logcat_full.log) سطر ══"
+          (grep -aiE "FATAL|SIGSEGV|ANR in|Force finishing|bad_alloc" logcat_full.log | head -10) || echo "✅ مفيش أعطال"
+          echo "══ الشبكة (نفش فوري متوقع بعد إزالة الإذن) ══"
+          (grep -aiE "UnknownHost|SocketTimeout|ENETUNREACH|permission.*INTERNET" logcat_full.log | head -8) || true
       - name: رفع الأدلة
         uses: actions/upload-artifact@v4
         with:
