@@ -12,10 +12,10 @@ jobs:
       matrix:
         include:
           - name: spider
-            url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/SpiderFuser-SANDBOX-OFFLINE.apk'
+            url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/SpiderFuser-SANDBOX-OFFLINE-v2.apk'
             pkg: 'com.rusergames.spiderfuser'
           - name: idle
-            url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-MY-EDITION-OFFLINE.apk'
+            url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-MY-EDITION-OFFLINE-v3.apk'
             pkg: 'com.heatherglade.idleguy'
     steps:
       - name: صلاحيات KVM (طريقة الريبو المجرّبة)
