@@ -5,8 +5,8 @@ permissions:
   contents: read
 jobs:
   boot:
-    runs-on: ubuntu-latest
-    timeout-minutes: 85
+    runs-on: macos-14
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -17,59 +17,52 @@ jobs:
           - name: idle
             url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-MY-EDITION-OFFLINE.apk'
             pkg: 'com.heatherglade.idleguy'
-    env:
-      SDKROOT: /usr/local/lib/android/sdk
     steps:
       - name: تنزيل الـAPK من الريليز
         run: |
           curl -sL -o app.apk '${{ matrix.url }}'
-          ls -la app.apk && sha256sum app.apk
-      - name: محاكي ARM64 حقيقي (بدون تسريع)
+          ls -la app.apk && shasum -a 256 app.apk
+      - name: محاكي ARM64 حقيقي (Apple Silicon — تسريع HVF)
         run: |
-          SDK=${SDKROOT}
-          ls $SDK/cmdline-tools/ || true
-          SDKM=$SDK/cmdline-tools/latest/bin/sdkmanager
-          AVDM=$SDK/cmdline-tools/latest/bin/avdmanager
-          ADB=$SDK/platform-tools/adb
-          EMU=$SDK/emulator/emulator
-          yes | $SDKM --licenses > /dev/null 2>&1 || true
-          $SDKM 'system-images;android-30;default;arm64-v8a' 'platform-tools' 'emulator' > /dev/null 2>&1
-          echo no | $AVDM create avd -n test -k 'system-images;android-30;default;arm64-v8a' -d pixel_5 --force > /dev/null 2>&1
-          nohup $EMU -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -no-accel > emu.log 2>&1 &
-          $ADB wait-for-device || true
-          echo "الجهاز ظهر — نستنى الإقلاع الكامل (حتى 45 دقيقة)…"
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          sdkmanager 'system-images;android-30;default;arm64-v8a' 'emulator' > /dev/null 2>&1 || \
+            $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'system-images;android-30;default;arm64-v8a' 'emulator' > /dev/null 2>&1 || true
+          echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n test -k 'system-images;android-30;default;arm64-v8a' -d pixel_5 --force > /dev/null 2>&1
+          nohup $ANDROID_HOME/emulator/emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emu.log 2>&1 &
+          adb wait-for-device
+          echo "الجهاز ظهر — نستنى الإقلاع الكامل (حتى 30 دقيقة)…"
           BOOTED=0
-          for i in $(seq 1 90); do
-            b=$($ADB shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+          for i in $(seq 1 60); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
             if [ "$b" = "1" ]; then echo "الإقلاع اكتمل بعد $i × 30 ثانية"; BOOTED=1; break; fi
             sleep 30
           done
-          [ "$BOOTED" = "1" ] || { echo "❌ المحاكي ما قلعش في المدة"; tail -30 emu.log; exit 1; }
-          $ADB shell getprop ro.product.cpu.abi
+          [ "$BOOTED" = "1" ] || { echo "❌ المحاكي ما قلعش"; tail -30 emu.log; exit 1; }
+          adb shell getprop ro.product.cpu.abi
       - name: تثبيت + تشغيل + مراقبة 12 دقيقة
         run: |
-          ADB=$SDKROOT/platform-tools/adb
-          $ADB install -r app.apk 2>&1 | tee install.log
-          $ADB shell pm list packages | grep ${{ matrix.pkg }} && echo "✅ الحزمة اتسجلت في النظام" || echo "❌ الحزمة مش موجودة"
-          $ADB logcat -c
-          $ADB shell monkey -p ${{ matrix.pkg }} -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1 || true
+          adb install -r app.apk 2>&1 | tee install.log
+          adb shell pm list packages | grep ${{ matrix.pkg }} && echo "✅ الحزمة اتسجلت في النظام" || echo "❌ الحزمة مش موجودة"
+          adb logcat -c
+          adb shell monkey -p ${{ matrix.pkg }} -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1 || true
           sleep 10
-          $ADB shell "dumpsys activity activities | grep -i mResumedActivity" || true
-          $ADB logcat -v time > logcat_full.log 2>&1 &
+          adb shell "dumpsys activity activities | grep -i mResumedActivity" || true
+          adb logcat -v time > logcat_full.log 2>&1 &
           LOGPID=$!
           for i in $(seq 1 6); do
             sleep 120
-            $ADB exec-out screencap -p > shot_$i.png 2>/dev/null || true
-            echo "لقطة $i — الشاشة: $($ADB shell dumpsys window 2>/dev/null | grep -i mCurrentFocus | head -1)"
+            adb exec-out screencap -p > shot_$i.png 2>/dev/null || true
+            echo "لقطة $i — الشاشة: $(adb shell dumpsys window 2>/dev/null | grep -i mCurrentFocus | head -1)"
           done
           kill $LOGPID 2>/dev/null || true
       - name: تحليل اللوج
         run: |
           echo "══ مؤشرات Unity ══"
-          grep -aiE "Unity|il2cpp" logcat_full.log | head -15 || echo "مفيش سطور Unity"
+          (grep -aiE "Unity|il2cpp" logcat_full.log | head -15) || echo "مفيش سطور Unity"
           echo "══ أعطال؟ ══"
           (grep -aiE "FATAL|SIGSEGV|ANR in|Force finishing" logcat_full.log | head -10) || echo "✅ مفيش أعطال مسجلة"
-          echo "══ سطور الشبكة (نفش فوري متوقع) ══"
+          echo "══ سطور الشبكة ══"
           (grep -aiE "UnknownHost|SocketTimeout|ENETUNREACH|permission.*INTERNET" logcat_full.log | head -10) || true
           echo "══ اللوج: $(wc -l < logcat_full.log) سطر ══"
       - name: رفع الأدلة
