@@ -6,7 +6,7 @@ permissions:
 jobs:
   boot:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -18,45 +18,53 @@ jobs:
             url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-MY-EDITION-OFFLINE.apk'
             pkg: 'com.heatherglade.idleguy'
     steps:
+      - name: صلاحيات KVM (طريقة الريبو المجرّبة)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          ls -la /dev/kvm
       - name: تنزيل الـAPK من الريليز
         run: |
           curl -sL -o app.apk '${{ matrix.url }}'
           ls -la app.apk && sha256sum app.apk
-      - name: محاكي x86_64 بتسريع KVM + ترجمة ARM مدمجة
+      - name: محاكي API 34 · x86_64 · KVM · أسلوب الريبو المجرّب
         run: |
-          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH
-          echo "KVM: $(ls -la /dev/kvm 2>&1)"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager 'system-images;android-30;google_apis;x86_64' 'emulator' > /dev/null 2>&1
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$PATH
+          mkdir -p out
+          AVDM=$(find "$SDK" -maxdepth 5 -name avdmanager -type f | head -1)
+          SDKM=$(find "$SDK" -maxdepth 5 -name sdkmanager -type f | head -1)
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" "system-images;android-34;google_apis;x86_64" >/dev/null 2>&1
+          echo no | "$AVDM" create avd -n test -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -2
           mkdir -p $HOME/.android/avd
-          export ANDROID_AVD_HOME=$HOME/.android/avd
-          echo no | avdmanager create avd -n test -k 'system-images;android-30;google_apis;x86_64' --force 2>&1 | tail -3
-          # انقل الـAVD للمكان اللي المحاكي بيقراه (مسار .config/.android المضروب)
           cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
-          ls -la $HOME/.android/avd/ | head -6
-          nohup emulator -avd test -verbose -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emu.log 2>&1 &
-          echo "المحاكي اتولد — نطمن إنه مش ميت بعد 45 ثانية…"
-          sleep 45
-          pgrep -af qemu | head -2 || { echo "❌ المحاكي مات مبكرًا — emu.log:"; tail -50 emu.log; exit 1; }
-          echo "بدون wait-for-device — الحلقة نفسها بتكتشف الجهاز"
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$HOME/.android/avd/test.avd/config.ini
+          [ -f "$CFG" ] || CFG=$(find $HOME -maxdepth 6 -name config.ini -path "*test.avd*" | head -1)
+          echo "── CFG=$CFG"
+          sed -i 's/^hw.gpu.enabled=.*/hw.gpu.enabled=yes/' "$CFG" || true
+          sed -i 's/^hw.gpu.mode=.*/hw.gpu.mode=swiftshader_indirect/' "$CFG" || true
+          sed -i 's/^hw.ramSize=.*/hw.ramSize=4096/' "$CFG" || true
+          nohup $SDK/emulator/emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 4096 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server > /dev/null 2>&1
+          sleep 30
+          pgrep -c qemu || { echo "❌ المحاكي مات — emu.log:"; tail -40 emu.log; exit 1; }
+          echo "المحاكي عاش — نستنى الإقلاع (حتى 15 دقيقة)…"
           BOOTED=0
-          for i in $(seq 1 40); do
+          for i in $(seq 1 45); do
             b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-            if [ "$b" = "1" ]; then echo "الإقلاع اكتمل بعد $i × 20 ثانية"; BOOTED=1; break; fi
-            if [ $i -le 2 ]; then echo "محاولة $i: devices=$(adb devices 2>&1 | grep -c emulator) · emu: $(pgrep -c qemu 2>/dev/null) عملية"; fi
-            if [ $((i % 3)) -eq 0 ]; then
-              adb devices | tail -3
-              echo "--- emu.log آخر سطرين:"; tail -2 emu.log | grep -avE "^\s*$" || true
-            fi
-            if [ $((i % 6)) -eq 0 ]; then adb kill-server; sleep 2; adb start-server; fi
+            [ "$b" = "1" ] && { echo "الإقلاع اكتمل بعد $i × 20 ثانية"; BOOTED=1; break; }
             sleep 20
           done
-          [ "$BOOTED" = "1" ] || { echo "❌ ما قلعش في 13 دقيقة — التشخيص الكامل:"; echo "── adb devices ──"; adb devices; echo "── qemu عمليات: $(pgrep -c qemu 2>/dev/null || echo 0) ──"; echo "── emu.log آخر 60 سطر ──"; tail -60 emu.log; exit 1; }
+          [ "$BOOTED" = "1" ] || { echo "❌ ما قلعش"; adb devices; tail -40 emu.log; exit 1; }
           adb shell getprop ro.product.cpu.abilist
       - name: تثبيت + تشغيل + مراقبة 12 دقيقة
         run: |
           adb install -r app.apk 2>&1 | tee install.log
-          adb shell pm list packages | grep ${{ matrix.pkg }} && echo "✅ الحزمة اتسجلت" || echo "❌ الحزمة مش موجودة"
+          adb shell pm list packages | grep ${{ matrix.pkg }} && echo "✅ الحزمة اتسجلت في النظام" || echo "❌ مش موجودة"
           adb logcat -c
           adb shell monkey -p ${{ matrix.pkg }} -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1 || true
           sleep 10
@@ -71,12 +79,9 @@ jobs:
           kill $LOGPID 2>/dev/null || true
       - name: تحليل اللوج
         run: |
-          echo "══ مؤشرات Unity ══"
-          (grep -aiE "Unity|il2cpp" logcat_full.log | head -15) || echo "مفيش"
-          echo "══ أعطال؟ ══"
-          (grep -aiE "FATAL|SIGSEGV|ANR in|Force finishing|bad_alloc" logcat_full.log | head -10) || echo "✅ مفيش أعطال"
-          echo "══ الشبكة (نفش فوري متوقع بعد إزالة الإذن) ══"
-          (grep -aiE "UnknownHost|SocketTimeout|ENETUNREACH|permission.*INTERNET" logcat_full.log | head -8) || true
+          echo "══ Unity ══"; (grep -aiE "Unity|il2cpp" logcat_full.log | head -12) || echo "مفيش"
+          echo "══ أعطال؟ ══"; (grep -aiE "FATAL|SIGSEGV|ANR in|bad_alloc" logcat_full.log | head -8) || echo "✅ مفيش أعطال"
+          echo "══ الشبكة ══"; (grep -aiE "UnknownHost|SocketTimeout|ENETUNREACH|INTERNET permission" logcat_full.log | head -8) || true
       - name: رفع الأدلة
         uses: actions/upload-artifact@v4
         with:
