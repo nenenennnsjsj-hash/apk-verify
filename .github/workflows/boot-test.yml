@@ -28,8 +28,12 @@ jobs:
           echo "KVM: $(ls -la /dev/kvm 2>&1)"
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager 'system-images;android-30;google_apis;x86_64' 'emulator' > /dev/null 2>&1
-          echo no | avdmanager create avd -n test -k 'system-images;android-30;google_apis;x86_64' -d pixel_5 --force > /dev/null 2>&1
-          nohup emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emu.log 2>&1 &
+          echo no | avdmanager create avd -n test -k 'system-images;android-30;google_apis;x86_64' --force 2>&1 | tail -3
+          avdmanager list avd 2>&1 | head -8
+          nohup emulator -avd test -verbose -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emu.log 2>&1 &
+          echo "المحاكي اتولد — نطمن إنه مش ميت بعد 45 ثانية…"
+          sleep 45
+          pgrep -af qemu | head -2 || { echo "❌ المحاكي مات مبكرًا — emu.log:"; tail -50 emu.log; exit 1; }
           adb wait-for-device
           BOOTED=0
           for i in $(seq 1 40); do
