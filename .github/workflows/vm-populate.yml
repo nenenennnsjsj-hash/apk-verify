@@ -6,7 +6,7 @@ permissions:
 jobs:
   dump:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -54,45 +54,59 @@ jobs:
           done
           [ "$BOOTED" = "1" ] || { tail -30 emu.log; exit 1; }
           adb root || true; sleep 2
-      - name: تشغيل + dumpheap (4 محاولات)
+      - name: تشغيل + dumpheap آمن (4 محاولات × 3 توقيتات)
         run: |
           export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          PKG=${{ matrix.pkg }}
           adb install -r app.apk 2>&1 | tee install.log
           for a in 1 2 3 4; do
-            adb shell am force-stop ${{ matrix.pkg }} 2>/dev/null || true; sleep 1
+            adb shell am force-stop $PKG 2>/dev/null || true; sleep 1
             adb logcat -c
-            adb shell monkey -p ${{ matrix.pkg }} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+            adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
             PID=""
             for i in $(seq 1 50); do
-              PID=$(adb shell pidof ${{ matrix.pkg }} 2>/dev/null | tr -d '\r' | awk '{print $1}')
+              PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
               [ -n "$PID" ] && break
               sleep 0.1
             done
             if [ -z "$PID" ]; then echo "محاولة $a: مفيش pid"; adb logcat -d > logcat_a$a.log; continue; fi
-            echo "محاولة $a: pid=$PID — انتظار 0.7s ثم dumpheap"
-            sleep 0.7
-            adb shell "am dumpheap $PID /data/local/tmp/hprof" || echo "dumpheap فشل"
-            sleep 2
-            adb pull /data/local/tmp/hprof ./h$a.hprof 2>/dev/null && echo "نزل h$a.hprof: $(ls -la h$a.hprof | awk '{print $5}') بايت" || echo "الpull فشل"
-            adb shell rm -f /data/local/tmp/hprof
+            echo "محاولة $a: pid=$PID"
+            for W in 0.5 1.5 3; do
+              sleep $W
+              ALIVE=$(adb shell "kill -0 $PID 2>/dev/null && echo yes || echo no" | tr -d '\r')
+              [ "$ALIVE" != "yes" ] && { echo "  مات قبل t=$W"; break; }
+              echo "  dump عند t=$Ws (pid حي)"
+              adb shell "nohup am dumpheap $PID /data/local/tmp/h_${a}_${W} >/dev/null 2>&1 &" || true
+              GOT=0
+              for i in $(seq 1 25); do
+                SZ=$(adb shell "stat -c %s /data/local/tmp/h_${a}_${W} 2>/dev/null" | tr -d '\r')
+                if [ -n "$SZ" ] && [ "$SZ" != "0" ]; then echo "  hprof = $SZ بايت بعد ${i}s"; GOT=1; break; fi
+                sleep 1
+              done
+              if [ "$GOT" = "1" ]; then
+                adb pull /data/local/tmp/h_${a}_${W} ./h${a}_${W}.hprof 2>/dev/null && echo "  نزل h${a}_${W}.hprof"
+                adb shell rm -f /data/local/tmp/h_${a}_${W}
+              else
+                echo "  dump عند t=$W ما كملش (تجاهل)"
+              fi
+            done
             adb logcat -d > logcat_a$a.log
-            adb shell am force-stop ${{ matrix.pkg }} 2>/dev/null || true
+            adb shell am force-stop $PKG 2>/dev/null || true
           done
           ls -la h*.hprof 2>/dev/null || echo "مفيش hprof خالص"
       - name: تحليل القيم المخفية
         run: |
-          export PATH=$ANDROID_HOME/platform-tools:$PATH
           mkdir dex && unzip -o app.apk 'classes*.dex' -d dex >/dev/null
           cat dex/classes*.dex | strings -n 5 | sort -u > pool.txt
           cat h*.hprof 2>/dev/null | strings -n 5 | sort -u > heap.txt || echo "مفيش heap"
-          echo "════ القيم في الهيب والمش موجودة في أي dex (VM فكها!) — مرشح أسماء خصائص ════"
+          echo "════ القيم في الهيب والمش موجودة في أي dex (الـVM فكها!) ════"
           comm -23 heap.txt pool.txt 2>/dev/null | grep -E '^(_?[a-z][a-z_0-9]{3,45})$' | head -80 || echo "مفيش"
-          echo "════ last_deep_link* ════"
+          echo "════ last_deep_link* في الهيب ════"
           grep -aoE 'last_deep_link[a-z_]*' heap.txt 2>/dev/null | sort -u | head || true
-          echo "════ كودات _s?? ════"
+          echo "════ كودات _s?? في الهيب ════"
           grep -aoE '_s[a-z]{1,6}' heap.txt 2>/dev/null | sort -u | head -20 || true
           echo "════ حالة العملية ════"
-          cat logcat_a*.log 2>/dev/null | grep -aiE "FATAL|SIGABRT|SIGSEGV|has died|Displayed|SignatureTamper" | head -12 || true
+          cat logcat_a*.log 2>/dev/null | grep -aiE "FATAL|SIGABRT|SIGSEGV|has died|Displayed|SignatureTamper|w7\.a|at index" | head -15 || true
       - name: رفع الأدلة
         uses: actions/upload-artifact@v4
         with:
