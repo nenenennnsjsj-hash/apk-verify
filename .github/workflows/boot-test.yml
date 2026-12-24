@@ -87,9 +87,9 @@ jobs:
           echo "══ Unity ══"; (grep -aiE "Unity|il2cpp" logcat_full.log | head -12) || echo "مفيش"
           echo "══ أعطال؟ ══"; (grep -aiE "FATAL|SIGSEGV|ANR in|bad_alloc" logcat_full.log | head -8) || echo "✅ مفيش أعطال"
           echo "══ الشبكة ══"; (grep -aiE "UnknownHost|SocketTimeout|ENETUNREACH|INTERNET permission" logcat_full.log | head -8) || true
-echo "══ pairip/دكس/توقيع ══"; (grep -aiE "pairip|Tampered|Failure to verify|Bad index|ClassNotFound" logcat_full.log | head -8) || echo "PASS: نظيف"
-echo "══ زمن الإقلاع ══"; (grep -a "Displayed com" logcat_full.log | head -3) || echo "مفيش Displayed"
-echo "══ آخر سطور Unity ══"; (grep -a "Unity" logcat_full.log | tail -10) || echo "مفيش"
+          echo "══ pairip/دكس/توقيع ══"; (grep -aiE "pairip|Tampered|Failure to verify|Bad index|ClassNotFound" logcat_full.log | head -8) || echo "PASS: نظيف"
+          echo "══ زمن الإقلاع ══"; (grep -a "Displayed com" logcat_full.log | head -3) || echo "مفيش Displayed"
+          echo "══ آخر سطور Unity ══"; (grep -a "Unity" logcat_full.log | tail -10) || echo "مفيش"
       - name: رفع الأدلة
         uses: actions/upload-artifact@v4
         with:
