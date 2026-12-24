@@ -28,8 +28,12 @@ jobs:
           echo "KVM: $(ls -la /dev/kvm 2>&1)"
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager 'system-images;android-30;google_apis;x86_64' 'emulator' > /dev/null 2>&1
+          mkdir -p $HOME/.android/avd
+          export ANDROID_AVD_HOME=$HOME/.android/avd
           echo no | avdmanager create avd -n test -k 'system-images;android-30;google_apis;x86_64' --force 2>&1 | tail -3
-          avdmanager list avd 2>&1 | head -8
+          # انقل الـAVD للمكان اللي المحاكي بيقراه (مسار .config/.android المضروب)
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          ls -la $HOME/.android/avd/ | head -6
           nohup emulator -avd test -verbose -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emu.log 2>&1 &
           echo "المحاكي اتولد — نطمن إنه مش ميت بعد 45 ثانية…"
           sleep 45
