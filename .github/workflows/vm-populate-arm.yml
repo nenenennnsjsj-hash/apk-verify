@@ -1,0 +1,138 @@
+name: vm-populate-arm
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  dump:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: T2, url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T2.apk', pkg: 'com.heatherglade.idleguy'}
+          - {name: T3, url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T3.apk', pkg: 'com.heatherglade.idleguy'}
+          - {name: T4, url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T4.apk', pkg: 'com.heatherglade.idleguy'}
+          - {name: T5, url: 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk', pkg: 'com.heatherglade.idleguy'}
+    steps:
+      - name: KVM + أدوات
+        run: |
+          ls -la /dev/kvm || echo "مفيش KVM — هنمشي برامجيات"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          java -version 2>&1 | head -1
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq adb unzip zip 2>&1 | tail -1 || true
+      - name: SDK (cmdline-tools منكهة java — تعمل على arm64)
+        run: |
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          curl -sL -o ct.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q ct.zip -d $HOME/android-sdk/cmdline-tools
+          mv $HOME/android-sdk/cmdline-tools/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          export ANDROID_HOME=$HOME/android-sdk
+          SDKM=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | $SDKM --licenses >/dev/null 2>&1 || true
+          $SDKM "platform-tools" "emulator" "system-images;android-34;google_apis;arm64-v8a" 2>&1 | tail -3
+          ls $ANDROID_HOME/emulator/ | head -5
+          $ANDROID_HOME/emulator/emulator -version 2>&1 | head -2 || echo "⚠️ emulator ما اشتغلش"
+          adb version 2>&1 | head -2 || { echo "SDK adb مفيش — apt adb"; }
+      - name: تنزيل الـAPK
+        run: |
+          curl -sL -o app.apk '${{ matrix.url }}'
+          ls -la app.apk && sha256sum app.apk
+      - name: محاكي ARM64 (بدون ترجمة — نفس الموبايل)
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          [ -x "$(command -v adb)" ] || export PATH=/usr/bin:$PATH
+          AVDM=$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager
+          echo no | $AVDM create avd -n test -k "system-images;android-34;google_apis;arm64-v8a" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME -maxdepth 6 -name config.ini -path "*test.avd*" | head -1)
+          echo "CFG=$CFG"
+          sed -i 's/^hw.gpu.enabled=.*/hw.gpu.enabled=yes/' "$CFG" || true
+          sed -i 's/^hw.gpu.mode=.*/hw.gpu.mode=swiftshader_indirect/' "$CFG" || true
+          sed -i 's/^hw.ramSize=.*/hw.ramSize=4096/' "$CFG" || true
+          nohup $ANDROID_HOME/emulator/emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 4096 -accel auto > emu.log 2>&1 &
+          adb start-server > /dev/null 2>&1
+          BOOTED=0
+          for i in $(seq 1 60); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i"; BOOTED=1; break; }
+            sleep 20
+          done
+          [ "$BOOTED" = "1" ] || { tail -40 emu.log; exit 1; }
+          adb shell getprop ro.product.cpu.abilist
+          adb root || true; sleep 2
+      - name: تشغيل + dumpheap (4 محاولات × دامبات 2/6/12ث)
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          [ -x "$(command -v adb)" ] || export PATH=/usr/bin:$PATH
+          PKG=${{ matrix.pkg }}
+          adb install -r app.apk 2>&1 | tee install.log
+          for a in 1 2 3 4; do
+            adb shell am force-stop $PKG 2>/dev/null || true; sleep 1
+            adb logcat -c
+            adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+            PID=""
+            for i in $(seq 1 50); do
+              PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+              [ -n "$PID" ] && break
+              sleep 0.1
+            done
+            if [ -z "$PID" ]; then echo "محاولة $a: مفيش pid"; adb logcat -d > logcat_a$a.log; continue; fi
+            echo "محاولة $a: pid=$PID"
+            for W in 2 6 12; do
+              sleep $W
+              ALIVE=$(adb shell "kill -0 $PID 2>/dev/null && echo yes || echo no" | tr -d '\r')
+              [ "$ALIVE" != "yes" ] && { echo "  مات قبل t=$W"; break; }
+              echo "  dump عند t=$Ws (pid حي)"
+              adb shell "nohup am dumpheap $PID /data/local/tmp/h_${a}_${W} >/dev/null 2>&1 &" || true
+              GOT=0
+              for i in $(seq 1 60); do
+                SZ=$(adb shell "stat -c %s /data/local/tmp/h_${a}_${W} 2>/dev/null" | tr -d '\r')
+                if [ -n "$SZ" ] && [ "$SZ" != "0" ]; then echo "  hprof = $SZ بايت بعد ${i}s"; GOT=1; break; fi
+                ALIVE2=$(adb shell "kill -0 $PID 2>/dev/null && echo yes || echo no" | tr -d '\r')
+                [ "$ALIVE2" != "yes" ] && { echo "  مات وسط الدامب"; break; }
+                sleep 1
+              done
+              if [ "$GOT" = "1" ]; then
+                adb pull /data/local/tmp/h_${a}_${W} ./h${a}_${W}.hprof 2>/dev/null && echo "  نزل h${a}_${W}.hprof"
+                adb shell rm -f /data/local/tmp/h_${a}_${W}
+              else
+                echo "  dump عند t=$W ما كملش"
+              fi
+            done
+            sleep 5
+            adb exec-out screencap -p > screen_a$a.png 2>/dev/null || true
+            adb logcat -d > logcat_a$a.log
+            adb shell am force-stop $PKG 2>/dev/null || true
+          done
+          ls -la h*.hprof screen_a*.png 2>/dev/null || echo "مفيش دليل"
+      - name: تحليل
+        run: |
+          mkdir dex && unzip -o app.apk 'classes*.dex' -d dex >/dev/null
+          cat dex/classes*.dex | strings -n 5 | sort -u > pool.txt
+          cat h*.hprof 2>/dev/null | strings -n 5 | sort -u > heap.txt || echo "مفيش heap"
+          echo "════ حالة العملية ════"
+          cat logcat_a*.log 2>/dev/null | grep -aiE "FATAL EXCEPTION|SIGABRT|SIGSEGV|has died|Displayed|SignatureTamper|w7\.a|at index|bad_alloc|licensecheck" | sort | uniq -c | sort -rn | head -18 || true
+          echo "════ القيم في الهيب والمش موجودة في أي dex ════"
+          comm -23 heap.txt pool.txt 2>/dev/null | grep -E '^(_?[a-z][a-z_0-9]{3,45})$' | head -80 || echo "مفيش"
+          echo "════ _ldl / session_user_engagement في الهيب ════"
+          grep -aoE '_ldl|session_user_engagement|last_deep_link_referrer' heap.txt 2>/dev/null | sort | uniq -c || true
+      - name: رفع الأدلة
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm-dump-${{ matrix.name }}
+          path: |
+            h*.hprof
+            logcat_a*.log
+            screen_a*.png
+            install.log
+            emu.log
