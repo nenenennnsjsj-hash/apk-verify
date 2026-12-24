@@ -34,11 +34,12 @@ jobs:
           echo "المحاكي اتولد — نطمن إنه مش ميت بعد 45 ثانية…"
           sleep 45
           pgrep -af qemu | head -2 || { echo "❌ المحاكي مات مبكرًا — emu.log:"; tail -50 emu.log; exit 1; }
-          adb wait-for-device
+          echo "بدون wait-for-device — الحلقة نفسها بتكتشف الجهاز"
           BOOTED=0
-          for i in $(seq 1 50); do
+          for i in $(seq 1 40); do
             b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
             if [ "$b" = "1" ]; then echo "الإقلاع اكتمل بعد $i × 20 ثانية"; BOOTED=1; break; fi
+            if [ $i -le 2 ]; then echo "محاولة $i: devices=$(adb devices 2>&1 | grep -c emulator) · emu: $(pgrep -c qemu 2>/dev/null) عملية"; fi
             if [ $((i % 3)) -eq 0 ]; then
               adb devices | tail -3
               echo "--- emu.log آخر سطرين:"; tail -2 emu.log | grep -avE "^\s*$" || true
@@ -46,7 +47,7 @@ jobs:
             if [ $((i % 6)) -eq 0 ]; then adb kill-server; sleep 2; adb start-server; fi
             sleep 20
           done
-          [ "$BOOTED" = "1" ] || { echo "❌ ما قلعش"; tail -30 emu.log; exit 1; }
+          [ "$BOOTED" = "1" ] || { echo "❌ ما قلعش في 13 دقيقة — التشخيص الكامل:"; echo "── adb devices ──"; adb devices; echo "── qemu عمليات: $(pgrep -c qemu 2>/dev/null || echo 0) ──"; echo "── emu.log آخر 60 سطر ──"; tail -60 emu.log; exit 1; }
           adb shell getprop ro.product.cpu.abilist
       - name: تثبيت + تشغيل + مراقبة 12 دقيقة
         run: |
