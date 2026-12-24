@@ -26,7 +26,7 @@ jobs:
         run: |
           curl -sL -o app.apk '${{ matrix.url }}'
           ls -la app.apk && sha256sum app.apk
-      - name: محاكي API 34 x86_64
+      - name: محاكي API 34 x86_64 (8GB رام + شاشة صغيرة ضد bad_alloc)
         run: |
           SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
           export PATH=$SDK/platform-tools:$SDK/emulator:$PATH
@@ -42,9 +42,14 @@ jobs:
           [ -f "$CFG" ] || CFG=$(find $HOME -maxdepth 6 -name config.ini -path "*test.avd*" | head -1)
           sed -i 's/^hw.gpu.enabled=.*/hw.gpu.enabled=yes/' "$CFG" || true
           sed -i 's/^hw.gpu.mode=.*/hw.gpu.mode=swiftshader_indirect/' "$CFG" || true
-          sed -i 's/^hw.ramSize=.*/hw.ramSize=4096/' "$CFG" || true
+          sed -i 's/^hw.ramSize=.*/hw.ramSize=8192/' "$CFG" || true
+          sed -i 's/^hw.lcd.width=.*/hw.lcd.width=720/' "$CFG" || true
+          sed -i 's/^hw.lcd.height=.*/hw.lcd.height=1520/' "$CFG" || true
+          sed -i 's/^hw.lcd.density=.*/hw.lcd.density=280/' "$CFG" || true
+          grep -E "hw.ramSize|hw.lcd" "$CFG"
           nohup $SDK/emulator/emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -memory 4096 -cores 4 -accel on > emu.log 2>&1 &
+            -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on \
+            -camera-front none -camera-back none > emu.log 2>&1 &
           adb start-server > /dev/null 2>&1
           BOOTED=0
           for i in $(seq 1 45); do
@@ -54,7 +59,7 @@ jobs:
           done
           [ "$BOOTED" = "1" ] || { tail -30 emu.log; exit 1; }
           adb root || true; sleep 2
-      - name: تشغيل + dumpheap آمن (4 محاولات × 3 توقيتات)
+      - name: تشغيل + dumpheap (4 محاولات × دامبات 2/6/12ث)
         run: |
           export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
           PKG=${{ matrix.pkg }}
@@ -71,16 +76,18 @@ jobs:
             done
             if [ -z "$PID" ]; then echo "محاولة $a: مفيش pid"; adb logcat -d > logcat_a$a.log; continue; fi
             echo "محاولة $a: pid=$PID"
-            for W in 0.5 1.5 3; do
+            for W in 2 6 12; do
               sleep $W
               ALIVE=$(adb shell "kill -0 $PID 2>/dev/null && echo yes || echo no" | tr -d '\r')
               [ "$ALIVE" != "yes" ] && { echo "  مات قبل t=$W"; break; }
               echo "  dump عند t=$Ws (pid حي)"
               adb shell "nohup am dumpheap $PID /data/local/tmp/h_${a}_${W} >/dev/null 2>&1 &" || true
               GOT=0
-              for i in $(seq 1 25); do
+              for i in $(seq 1 60); do
                 SZ=$(adb shell "stat -c %s /data/local/tmp/h_${a}_${W} 2>/dev/null" | tr -d '\r')
                 if [ -n "$SZ" ] && [ "$SZ" != "0" ]; then echo "  hprof = $SZ بايت بعد ${i}s"; GOT=1; break; fi
+                ALIVE2=$(adb shell "kill -0 $PID 2>/dev/null && echo yes || echo no" | tr -d '\r')
+                [ "$ALIVE2" != "yes" ] && { echo "  مات وسط الدامب"; break; }
                 sleep 1
               done
               if [ "$GOT" = "1" ]; then
@@ -90,23 +97,25 @@ jobs:
                 echo "  dump عند t=$W ما كملش (تجاهل)"
               fi
             done
+            sleep 5
+            adb exec-out screencap -p > screen_a$a.png 2>/dev/null || true
             adb logcat -d > logcat_a$a.log
             adb shell am force-stop $PKG 2>/dev/null || true
           done
-          ls -la h*.hprof 2>/dev/null || echo "مفيش hprof خالص"
+          ls -la h*.hprof screen_a*.png 2>/dev/null || echo "مفيش دليل"
       - name: تحليل القيم المخفية
         run: |
           mkdir dex && unzip -o app.apk 'classes*.dex' -d dex >/dev/null
           cat dex/classes*.dex | strings -n 5 | sort -u > pool.txt
           cat h*.hprof 2>/dev/null | strings -n 5 | sort -u > heap.txt || echo "مفيش heap"
+          echo "════ حالة العملية ════"
+          cat logcat_a*.log 2>/dev/null | grep -aiE "FATAL EXCEPTION|SIGABRT|SIGSEGV|has died|Displayed|SignatureTamper|w7\.a|at index|bad_alloc" | sort | uniq -c | sort -rn | head -15 || true
           echo "════ القيم في الهيب والمش موجودة في أي dex (الـVM فكها!) ════"
           comm -23 heap.txt pool.txt 2>/dev/null | grep -E '^(_?[a-z][a-z_0-9]{3,45})$' | head -80 || echo "مفيش"
           echo "════ last_deep_link* في الهيب ════"
           grep -aoE 'last_deep_link[a-z_]*' heap.txt 2>/dev/null | sort -u | head || true
-          echo "════ كودات _s?? في الهيب ════"
-          grep -aoE '_s[a-z]{1,6}' heap.txt 2>/dev/null | sort -u | head -20 || true
-          echo "════ حالة العملية ════"
-          cat logcat_a*.log 2>/dev/null | grep -aiE "FATAL|SIGABRT|SIGSEGV|has died|Displayed|SignatureTamper|w7\.a|at index" | head -15 || true
+          echo "════ _ldl / session_user_engagement في الهيب ════"
+          grep -aoE '_ldl|session_user_engagement|last_deep_link_referrer' heap.txt 2>/dev/null | sort | uniq -c || true
       - name: رفع الأدلة
         uses: actions/upload-artifact@v4
         with:
@@ -114,5 +123,6 @@ jobs:
           path: |
             h*.hprof
             logcat_a*.log
+            screen_a*.png
             install.log
             emu.log
