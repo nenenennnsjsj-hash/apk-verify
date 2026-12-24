@@ -63,6 +63,7 @@ jobs:
           adb shell getprop ro.product.cpu.abilist
       - name: تثبيت + تشغيل + مراقبة 12 دقيقة
         run: |
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
           adb install -r app.apk 2>&1 | tee install.log
           adb shell pm list packages | grep ${{ matrix.pkg }} && echo "✅ الحزمة اتسجلت في النظام" || echo "❌ مش موجودة"
           adb logcat -c
@@ -79,6 +80,7 @@ jobs:
           kill $LOGPID 2>/dev/null || true
       - name: تحليل اللوج
         run: |
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
           echo "══ Unity ══"; (grep -aiE "Unity|il2cpp" logcat_full.log | head -12) || echo "مفيش"
           echo "══ أعطال؟ ══"; (grep -aiE "FATAL|SIGSEGV|ANR in|bad_alloc" logcat_full.log | head -8) || echo "✅ مفيش أعطال"
           echo "══ الشبكة ══"; (grep -aiE "UnknownHost|SocketTimeout|ENETUNREACH|INTERNET permission" logcat_full.log | head -8) || true
