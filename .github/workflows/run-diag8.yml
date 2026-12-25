@@ -1,0 +1,105 @@
+name: vm-diag8
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  diag8:
+    name: tombstones + مراقبة qemu من المضيف
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: تنزيل T5
+        run: curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+      - name: محاكي API 34 x86_64
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+      - name: تشغيل + مراقبة qemu من المضيف (python)
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          cat > sampler.py <<'SEOF'
+          import time, re, os
+          qpid = None
+          for p in os.listdir('/proc'):
+              if p.isdigit():
+                  try:
+                      cmd = open(f'/proc/{p}/cmdline').read()
+                      if 'qemu-system' in cmd and 'guest' not in cmd.split('\0')[1][:20]:
+                          qpid = p; break
+                  except Exception: pass
+          print(f'qemu pid = {qpid}', flush=True)
+          f = open('hostmaps.log', 'w')
+          for i in range(400):
+              try:
+                  st = ''
+                  for ln in open(f'/proc/{qpid}/status'):
+                      if ln.startswith(('VmPeak', 'VmSize', 'VmRSS')):
+                          st += ln.strip() + ' '
+                  huge = []
+                  for ln in open(f'/proc/{qpid}/maps'):
+                      m = re.match(r'([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ \S+\s*(.*)', ln)
+                      if m:
+                          a, b = int(m.group(1), 16), int(m.group(2), 16)
+                          sz = b - a
+                          if sz > (1 << 30):
+                              huge.append(f'{m.group(1)}:{sz/2**30:.2f}GB:{m.group(3)}:{m.group(4).strip()[:40]}')
+                  f.write(f't={i} {st} HUGE={huge}\n'); f.flush()
+              except Exception as e:
+                  f.write(f't={i} DEAD {e}\n'); f.flush(); break
+              time.sleep(0.1)
+          f.close()
+          SEOF
+          adb logcat -c
+          nohup python3 sampler.py > sampler.out 2>&1 &
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          sleep 45
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          cat final_pid.txt
+          sleep 3
+          echo "═══ tombstones ═══"
+          adb shell ls -la /data/tombstones/ 2>&1 | head -8
+          adb pull /data/tombstones ./tombstones 2>&1 | tail -1
+          echo "═══ dropbox ═══"
+          adb shell dumpsys dropbox 2>/dev/null | tail -12
+          adb logcat -d > logcat_full.log
+          grep -aE "bad_alloc|Abort message" logcat_full.log | head -4 || true
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag8-evidence
+          path: |
+            hostmaps.log
+            sampler.out
+            tombstones
+            logcat_full.log
+            install.log
+            final_pid.txt
