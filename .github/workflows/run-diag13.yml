@@ -1,0 +1,94 @@
+name: vm-diag13
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  variant:
+    name: ${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - v: E-orig
+            kind: split
+          - v: F-nopairip
+            kind: split
+          - v: G-nolaunch
+            kind: split
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: تنزيل النسخة
+        run: |
+          B="https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/diag-orig"
+          curl -sL -o base.apk "$B/var3-${{ matrix.v }}-base.apk"
+          curl -sL -o split.apk "$B/var3-${{ matrix.v }}-split.apk"
+          ls -la *.apk
+      - name: محاكي API 34 google_apis x86_64
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+      - name: تثبيت + تشغيل + مراقبة 100s
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install-multiple base.apk split.apk 2>&1 | tee install.log
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          : > vmsample.txt
+          for i in $(seq 1 200); do
+            PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+            if [ -n "$PID" ]; then
+              L=$(adb shell "grep -E 'VmPeak|VmRSS' /proc/$PID/status 2>/dev/null" | tr '\n' ' ')
+              echo "t=$i pid=$PID $L" >> vmsample.txt
+            else
+              echo "t=$i مفيش pid" >> vmsample.txt
+            fi
+            sleep 0.5
+          done
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          echo "final pid: $(cat final_pid.txt)"
+          adb shell screencap -p /sdcard/s1.png && adb pull /sdcard/s1.png shot_1.png
+          adb logcat -d > logcat_full.log
+          echo "bad_alloc: $(grep -ac bad_alloc logcat_full.log)"
+          echo "LicenseActivity: $(grep -ac 'licensecheck.LicenseActivity' logcat_full.log)"
+          echo "UnityPlayerActivity displayed: $(grep -a 'Displayed.*UnityPlayerActivity' logcat_full.log | head -1)"
+          echo "AndroidRuntime FATAL: $(grep -ac 'FATAL EXCEPTION' logcat_full.log)"
+          adb pull /data/tombstones ./tombstones 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diag13-${{ matrix.v }}
+          path: |
+            vmsample.txt
+            logcat_full.log
+            install.log
+            final_pid.txt
+            shot_1.png
+            tombstones
