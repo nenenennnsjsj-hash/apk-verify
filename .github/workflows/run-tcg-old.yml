@@ -1,0 +1,126 @@
+name: run-tcg-old
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  tcg:
+    name: TCG arm64 بمحاكي قديم (31.x)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: تجربة إصدارات المحاكي القديمة
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "system-images;android-30;google_apis;arm64-v8a" 2>&1 | tail -2
+          for V in 31.3.12 30.9.5 30.3.5; do
+            echo "═══ جرب emulator $V ═══"
+            if sdkmanager "emulator;$V" 2>&1 | tail -1; then
+              if $SDK/emulator/emulator -version 2>&1 | grep -q "version $V"; then
+                echo "تم تثبيت $V ✅"; echo "EMUVER=$V" >> emu_ver.txt; break
+              fi
+            fi
+          done
+          $SDK/emulator/emulator -version 2>&1 | head -2
+          cat emu_ver.txt || echo "مافيش pin ناجح"
+      - name: تنزيل T5
+        run: |
+          curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+          ls -la app.apk && sha256sum app.apk
+      - name: محاكي TCG arm64
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$SDK/emulator:$PATH
+          echo no | avdmanager create avd -n t -k "system-images;android-30;google_apis;arm64-v8a" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          echo "CFG=$CFG"
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=2048' 'hw.lcd.width=480' 'hw.lcd.height=800' 'hw.lcd.density=160'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          grep -E "hw.ramSize|hw.lcd.width|abi.type" "$CFG"
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -no-accel -memory 2048 -cores 4 > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          sleep 20
+          if grep -q "not supported" emu.log; then
+            echo "❌ المحاكي برضه بيرفض arm64 على x86:"; tail -10 emu.log; exit 1
+          fi
+          B=0
+          for i in $(seq 1 90); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×30s"; B=1; break; }
+            sleep 30
+          done
+          [ "$B" = "1" ] || { tail -50 emu.log; exit 1; }
+          adb shell getprop ro.product.cpu.abilist | tee abilist.txt
+          adb root || true; sleep 2
+      - name: بدون نت + تشغيل + سكرينات
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb shell cmd connectivity airplane-mode enable || true
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          sleep 3
+          { echo "airplane_mode_on=$(adb shell settings get global airplane_mode_on | tr -d '\r')"; adb shell dumpsys connectivity | head -25; } > offline_proof.txt 2>&1 || true
+          head -8 offline_proof.txt
+          adb logcat -c
+          T0=$(date +%s)
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          PID=""
+          for i in $(seq 1 200); do
+            PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+            [ -n "$PID" ] && break
+            sleep 0.2
+          done
+          [ -n "$PID" ] || { echo "مفيش pid"; adb logcat -d > logcat_full.log; exit 0; }
+          echo "pid=$PID"
+          alive() { adb shell "kill -0 $PID 2>/dev/null && echo yes || echo no" | tr -d '\r'; }
+          sleep 8
+          if [ "$(alive)" = "yes" ]; then
+            adb shell "nohup am dumpheap $PID /data/local/tmp/h8 >/dev/null 2>&1 &" || true
+            for i in $(seq 1 60); do
+              SZ=$(adb shell "stat -c %s /data/local/tmp/h8 2>/dev/null" | tr -d '\r')
+              [ -n "$SZ" ] && [ "$SZ" != "0" ] && break
+              sleep 1
+            done
+            adb pull /data/local/tmp/h8 ./h8.hprof 2>/dev/null && echo "hprof نزل ✅"
+            adb shell rm -f /data/local/tmp/h8
+          fi
+          for T in 20 50 90 130 200; do
+            D=$(( T0 + T - $(date +%s) ))
+            [ "$D" -gt 0 ] && sleep $D
+            if [ "$(alive)" = "yes" ]; then
+              adb exec-out screencap -p > shot_${T}s.png && echo "📸 shot_${T}s.png"
+            else
+              echo "مات قبل ${T}s"; break
+            fi
+          done
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          sleep 3
+          adb exec-out screencap -p > shot_final.png || true
+          adb logcat -d > logcat_full.log
+          grep -aiE "Displayed|FATAL|SIGABRT|bad_alloc|w7\.a|Unity |SignatureTamper" logcat_full.log | head -20 || true
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: tcg-old-evidence
+          path: |
+            shot_*.png
+            logcat_full.log
+            install.log
+            emu.log
+            emu_ver.txt
+            offline_proof.txt
+            abilist.txt
+            final_pid.txt
+            h8.hprof
