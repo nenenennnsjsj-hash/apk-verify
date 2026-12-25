@@ -31,7 +31,7 @@ jobs:
           static void* (*r_realloc)(void*, size_t);
           static void (*r_free)(void*);
           static void* (*r_mmap)(void*, size_t, int, int, int, long);
-          static void  (*r_munmap)(void*, size_t);
+          static int   (*r_munmap)(void*, size_t);
           static int ready = 0;
 
           __attribute__((constructor)) static void init(void) {
@@ -79,12 +79,13 @@ jobs:
             if (l >= (64UL<<20)) logbig("mmap", l, c, p, errno);
             return p;
           }
-          void munmap(void* a, size_t l) { if (ready && r_munmap) r_munmap(a, l); }
+          int munmap(void* a, size_t l) { if (ready && r_munmap) return r_munmap(a, l); return -1; }
           SEOF
           cat > malloctest.c <<'MEOF'
           #include <stdio.h>
           #include <stdlib.h>
           #include <string.h>
+          #include <unistd.h>
           int main(void) {
             unsigned long sizes[] = {256UL<<20, 512UL<<20, 1UL<<30, 2UL<<30, 3UL<<30, 4UL<<30, 6UL<<30, 8UL<<30, 12UL<<30, 16UL<<30, 24UL<<30};
             for (int i = 0; i < 11; i++) {
