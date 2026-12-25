@@ -9,8 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: كومبايل شيم المضيف (x86_64)
+      - name: كومبايل شيم المضيف (bionic x86_64)
         run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          ls $SDK/ndk/ 2>/dev/null || sdkmanager "ndk;26.3.11579264" 2>&1 | tail -1
           cat > shim_host.c <<'HEOF'
           #define _GNU_SOURCE
           #include <stdio.h>
@@ -39,14 +41,12 @@ jobs:
             initialized = 1;
           }
 
+          #include <android/log.h>
           static void blog(const char* fmt, ...) {
             va_list ap;
             va_start(ap, fmt);
-            char buf[512];
-            vsnprintf(buf, sizeof(buf), fmt, ap);
+            __android_log_vprint(ANDROID_LOG_ERROR, "SHIM", fmt, ap);
             va_end(ap);
-            fprintf(stderr, "SHIM %s\n", buf);
-            fflush(stderr);
           }
 
           static int maps_logged = 0;
@@ -133,7 +133,7 @@ jobs:
             return p;
           }
           HEOF
-          gcc -O2 -shared -fPIC -o libshim64.so shim_host.c -ldl && echo "✅ shim x86_64 اتبنى" && file libshim64.so
+          NDK=$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/*/ | head -1); CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang; $CC -O2 -shared -fPIC -o libshim64.so shim_host.c -llog && echo "✅ shim x86_64 اتبنى" && file libshim64.so
       - name: تنزيل T5
         run: |
           curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
