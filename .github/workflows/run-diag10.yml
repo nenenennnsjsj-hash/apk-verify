@@ -1,0 +1,144 @@
+name: vm-diag10
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: خرائط v9 الصحي ضد T5 + سقف scudo + overcommit
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: تنزيل v9 + T5
+        run: |
+          curl -sL -o v9.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-MY-EDITION-OFFLINE-v9.apk'
+          curl -sL -o t5.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+          ls -la v9.apk t5.apk
+      - name: محاكي API 34 x86_64
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+          echo "overcommit_memory = $(adb shell cat /proc/sys/vm/overcommit_memory | tr -d '\r')"
+          echo "overcommit_ratio  = $(adb shell cat /proc/sys/vm/overcommit_ratio | tr -d '\r')"
+          echo "MemTotal guest    = $(adb shell grep MemTotal /proc/meminfo | tr -d '\r')"
+          adb shell cat /proc/sys/vm/overcommit_memory > guest_overcommit.txt
+      - name: malloctest ممتد — سقف scudo بالضبط
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          NDK=$(ls -d $SDK/ndk/*/ | head -1)
+          cat > mt.c <<'SEOF'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          int main() {
+            unsigned long sizes[] = {17179869184UL, 21474836480UL, 25769803776UL,
+                                     32212254720UL, 34359738368UL, 42949672960UL,
+                                     64424509440UL, 85899345920UL, 107374182400UL,
+                                     128849018880UL, 171798691840UL};
+            for (int i = 0; i < 11; i++) {
+              void* p = malloc(sizes[i]);
+              if (p) {
+                ((char*)p)[0] = 1;
+                ((char*)p)[sizes[i]-1] = 1;
+                printf("MTEST %luMB -> OK\n", sizes[i]/1048576);
+                free(p);
+              } else {
+                printf("MTEST %luMB -> FAIL\n", sizes[i]/1048576);
+              }
+              fflush(stdout);
+            }
+            return 0;
+          }
+          SEOF
+          A64=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+          $A64 -O2 -o malloctest mt.c && echo "✅ اتبنى (dynamic)"
+          adb push malloctest /data/local/tmp/malloctest
+          adb shell chmod 755 /data/local/tmp/malloctest
+          adb shell /data/local/tmp/malloctest 2>&1 | tee malloctest_ext.txt
+      - name: خرائط v9 الصحي (عينات متتالية)
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r v9.apk 2>&1 | tee install_v9.log
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          sleep 15
+          PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+          echo "v9 pid = $PID"
+          echo "$PID" > v9_pid.txt
+          if [ -n "$PID" ]; then
+            adb shell "grep -E 'VmPeak|VmSize|VmRSS' /proc/$PID/status" > v9_status.txt
+            cat v9_status.txt
+            adb shell cat /proc/$PID/maps > v9_maps.txt
+            wc -l v9_maps.txt
+            adb shell screencap -p /sdcard/v9.png && adb pull /sdcard/v9.png v9_shot.png
+            adb shell am force-stop $PKG || true
+          fi
+          sleep 3
+          adb uninstall $PKG >/dev/null 2>&1 || true
+      - name: خرائط T5 أثناء الحياة (قبل الموت)
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r t5.apk 2>&1 | tee install_t5.log
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          : > t5_samples.log
+          for i in $(seq 1 90); do
+            PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+            if [ -n "$PID" ] && [ ! -f t5_maps_done ]; then
+              adb shell cat /proc/$PID/maps > t5_maps_t$i.txt 2>/dev/null
+              L=$(adb shell "grep -E 'VmPeak|VmSize|VmRSS' /proc/$PID/status 2>/dev/null" | tr '\n' ' ')
+              echo "t=$i $L" >> t5_samples.log
+              if [ $i -ge 3 ] && [ -s t5_maps_t3.txt ]; then touch t5_maps_done; fi
+            fi
+            sleep 0.3
+          done
+          adb shell pidof $PKG > t5_final_pid.txt 2>/dev/null || echo dead > t5_final_pid.txt
+          cat t5_final_pid.txt
+          adb logcat -d > t5_logcat.log
+          grep -aE "bad_alloc|Abort message" t5_logcat.log | head -3 || true
+          adb pull /data/tombstones ./tombstones_t5 2>&1 | tail -1 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diag10-evidence
+          path: |
+            guest_overcommit.txt
+            malloctest_ext.txt
+            v9_pid.txt
+            v9_status.txt
+            v9_maps.txt
+            v9_shot.png
+            install_v9.log
+            t5_maps_t*.txt
+            t5_samples.log
+            t5_final_pid.txt
+            t5_logcat.log
+            install_t5.log
+            tombstones_t5
