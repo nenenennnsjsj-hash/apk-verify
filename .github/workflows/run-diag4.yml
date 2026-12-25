@@ -1,0 +1,175 @@
+name: vm-diag4
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  diag4:
+    name: شيم v2 آمنة + اختبار سقف malloc للضيف
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: NDK + شيم v2 + اختبار arm64
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          ls $SDK/ndk/ 2>/dev/null || sdkmanager "ndk;26.3.11579264" 2>&1 | tail -1
+          NDK=$(ls -d $SDK/ndk/*/ | head -1)
+          cat > shim2.c <<'SEOF'
+          #define _GNU_SOURCE
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <dlfcn.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <pthread.h>
+          #include <sys/mman.h>
+          #include <android/log.h>
+
+          static void* (*r_malloc)(size_t);
+          static void* (*r_calloc)(size_t, size_t);
+          static void* (*r_realloc)(void*, size_t);
+          static void (*r_free)(void*);
+          static void* (*r_mmap)(void*, size_t, int, int, int, long);
+          static void  (*r_munmap)(void*, size_t);
+          static int ready = 0;
+
+          __attribute__((constructor)) static void init(void) {
+            r_malloc = dlsym(RTLD_NEXT, "malloc");
+            r_calloc = dlsym(RTLD_NEXT, "calloc");
+            r_realloc = dlsym(RTLD_NEXT, "realloc");
+            r_free = dlsym(RTLD_NEXT, "free");
+            r_mmap = dlsym(RTLD_NEXT, "mmap");
+            r_munmap = dlsym(RTLD_NEXT, "munmap");
+            ready = (r_malloc && r_calloc && r_realloc && r_free && r_mmap && r_munmap) ? 1 : 0;
+            __android_log_print(ANDROID_LOG_ERROR, "SHIM", "init ready=%d", ready);
+          }
+
+          static void logbig(const char* fn, unsigned long sz, void* caller, void* ret, int err) {
+            __android_log_print(ANDROID_LOG_ERROR, "SHIM",
+              "%s(0x%lx/%luMB) caller=%p ret=%p errno=%d", fn, sz, sz>>20, caller, ret, err);
+          }
+
+          void* malloc(size_t sz) {
+            if (!ready) { __android_log_print(ANDROID_LOG_ERROR, "SHIM", "malloc-before-init!"); abort(); }
+            void* c = __builtin_return_address(0);
+            void* p = r_malloc(sz);
+            if (sz >= (64UL<<20)) logbig("malloc", sz, c, p, errno);
+            return p;
+          }
+          void* calloc(size_t n, size_t sz) {
+            if (!ready) { __android_log_print(ANDROID_LOG_ERROR, "SHIM", "calloc-before-init!"); abort(); }
+            void* c = __builtin_return_address(0);
+            void* p = r_calloc(n, sz);
+            if (n*sz >= (64UL<<20)) logbig("calloc", n*sz, c, p, errno);
+            return p;
+          }
+          void* realloc(void* old, size_t sz) {
+            if (!ready) { __android_log_print(ANDROID_LOG_ERROR, "SHIM", "realloc-before-init!"); abort(); }
+            void* c = __builtin_return_address(0);
+            void* p = r_realloc(old, sz);
+            if (sz >= (64UL<<20)) logbig("realloc", sz, c, p, errno);
+            return p;
+          }
+          void free(void* p) { if (ready && r_free) r_free(p); }
+          void* mmap(void* a, size_t l, int prot, int fl, int fd, long off) {
+            if (!ready) { __android_log_print(ANDROID_LOG_ERROR, "SHIM", "mmap-before-init!"); abort(); }
+            void* c = __builtin_return_address(0);
+            void* p = r_mmap(a, l, prot, fl, fd, off);
+            if (l >= (64UL<<20)) logbig("mmap", l, c, p, errno);
+            return p;
+          }
+          void munmap(void* a, size_t l) { if (ready && r_munmap) r_munmap(a, l); }
+          SEOF
+          cat > malloctest.c <<'MEOF'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          int main(void) {
+            unsigned long sizes[] = {256UL<<20, 512UL<<20, 1UL<<30, 2UL<<30, 3UL<<30, 4UL<<30, 6UL<<30, 8UL<<30, 12UL<<30, 16UL<<30, 24UL<<30};
+            for (int i = 0; i < 11; i++) {
+              void* p = malloc(sizes[i]);
+              char line[128];
+              int n = snprintf(line, sizeof(line), "MTEST %luMB -> %s\n", sizes[i]>>20, p ? "OK" : "FAIL");
+              write(1, line, n);
+              free(p);
+            }
+            return 0;
+          }
+          MEOF
+          X86=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang
+          A64=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+          $X86 -O2 -shared -fPIC -o libshim2.so shim2.c -llog && echo "✅ shim2 اتبنى" && file libshim2.so | head -1
+          $A64 -static -O2 -o malloctest malloctest.c && echo "✅ malloctest اتبنى arm64 static" && file malloctest | head -1
+      - name: تنزيل T5
+        run: curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+      - name: محاكي API 34 x86_64
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+          adb shell setenforce 0 || true
+      - name: اختبار سقف malloc للضيف (arm64 مترجم)
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          adb push malloctest /data/local/tmp/malloctest
+          adb shell chmod 755 /data/local/tmp/malloctest
+          adb shell /data/local/tmp/malloctest 2>&1 | tee malloctest.txt || echo "malloctest ما اشتغلش (binfmt مش متسجل؟)"
+      - name: شيم v2 + تشغيل T5 + سكرينات
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb push libshim2.so /data/local/tmp/libshim2.so
+          adb shell chmod 666 /data/local/tmp/libshim2.so
+          adb shell "setprop wrap.com.heatherglade.idleguy 'LD_PRELOAD=/data/local/tmp/libshim2.so'"
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          sleep 25
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          cat final_pid.txt
+          adb exec-out screencap -p > shot_diag4.png || true
+          adb logcat -d > logcat_full.log
+          grep -a "SHIM" logcat_full.log | tee shim.log | head -50 || echo "مفيش SHIM"
+          echo "═══ bad_alloc/موت ═══"
+          grep -aE "bad_alloc|Abort message|has died|Displayed" logcat_full.log | head -8 || true
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag4-evidence
+          path: |
+            shim.log
+            malloctest.txt
+            logcat_full.log
+            install.log
+            emu.log
+            final_pid.txt
+            shot_diag4.png
+            libshim2.so
+            malloctest
