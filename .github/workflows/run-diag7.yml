@@ -1,0 +1,93 @@
+name: vm-diag7
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  diag7:
+    name: خرائط الذاكرة بتردد عالي من جوة الجهاز
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: تنزيل T5
+        run: curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+      - name: محاكي API 34 x86_64
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+      - name: عينة maps عالية التردد من جوة الجهاز
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          adb shell 'PID=$(pidof com.heatherglade.idleguy); echo "PID=$PID" > /data/local/tmp/maps.log; i=0; while [ $i -lt 300 ] && [ -n "$PID" ] && [ -d /proc/$PID ]; do echo "===== SAMPLE $i $(cat /proc/$PID/stat | cut -d" " -f3) $(grep VmPeak /proc/$PID/status)" >> /data/local/tmp/maps.log; grep -E "anon|^.{0,9}[0-9a-f]+ .* rw" /proc/$PID/maps | awk "{sz=strtonum(\"0x\" substr(\$1,10))-\$0; }" >> /dev/null; awk -F\" \" "{print \$1, \$2}" /proc/$PID/maps >> /data/local/tmp/maps.log; i=$((i+1)); done; echo "DONE samples=$i" >> /data/local/tmp/maps.log' &
+          sleep 25
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          cat final_pid.txt
+          adb logcat -d > logcat_full.log
+          grep -aE "bad_alloc|Abort message" logcat_full.log | head -4 || true
+          adb pull /data/local/tmp/maps.log ./maps.log && echo "maps.log = $(stat -c %s maps.log) بايت"
+          echo "═══ حجم الأنون العملاق في آخر عينات ═══"
+          grep -c "SAMPLE" maps.log || true
+          tail -400 maps.log | head -50
+      - name: تحليل الأحجام العملاقة
+        run: |
+          python3 - <<'PYEOF'
+          import re
+          try:
+              raw = open('maps.log').read().split('===== SAMPLE')
+          except Exception:
+              print('مفيش maps.log'); raise SystemExit
+          print(f'عدد العينات: {len(raw)-1}')
+          # آخر عينة حية
+          for si, chunk in enumerate(raw[1:][-3:] if len(raw) > 1 else [], start=max(0,len(raw)-4)):
+              print(f'── عينة {si} ──')
+              regions = []
+              for ln in chunk.splitlines():
+                  m = re.match(r'([0-9a-f]+)-([0-9a-f]+)', ln)
+                  if m:
+                      a, b = int(m.group(1),16), int(m.group(2),16)
+                      regions.append((a, b-a))
+              regions.sort(key=lambda x: -x[1])
+              total = sum(r[1] for r in regions)
+              print(f'   مجموع المابد: {total/2**20:.1f}MB · عدد: {len(regions)}')
+              for a, sz in regions[:10]:
+                  print(f'   {a:#014x} {sz/2**20:10.1f}MB')
+          PYEOF
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag7-evidence
+          path: |
+            maps.log
+            logcat_full.log
+            install.log
+            final_pid.txt
