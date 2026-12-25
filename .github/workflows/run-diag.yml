@@ -1,0 +1,188 @@
+name: vm-alloc-diag
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  diag:
+    name: تشخيص الحجز العملاق للـVM على x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: NDK + كومبايل الشيم
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          ls $SDK/ndk/ 2>/dev/null || sdkmanager "ndk;26.3.11579264" 2>&1 | tail -1
+          NDK=$(ls -d $SDK/ndk/*/ | head -1)
+          echo "NDK=$NDK"
+          cat > shim.c <<'EOF'
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dlfcn.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <sys/mman.h>
+#include <android/log.h>
+
+static void* (*r_malloc)(size_t);
+static void* (*r_calloc)(size_t, size_t);
+static void* (*r_realloc)(void*, size_t);
+static void* (*r_mmap)(void*, size_t, int, int, int, long);
+static int initialized = 0;
+static char boot_buf[65536];
+static size_t boot_used = 0;
+
+static void do_init(void) {
+  r_malloc = dlsym(RTLD_NEXT, "malloc");
+  r_calloc = dlsym(RTLD_NEXT, "calloc");
+  r_realloc = dlsym(RTLD_NEXT, "realloc");
+  r_mmap = dlsym(RTLD_NEXT, "mmap");
+  initialized = 1;
+}
+
+static void bootlog(const char* fn, unsigned long sz, void* caller, void* ret, int err) {
+  __android_log_print(ANDROID_LOG_ERROR, "SHIM",
+    "%s(sz=%lu/0x%lx) caller=%p ret=%p errno=%d", fn, sz, sz, caller, ret, err);
+}
+
+static void dump_pairip_maps(void) {
+  static int dumped = 0;
+  if (dumped) return;
+  dumped = 1;
+  FILE* f = fopen("/proc/self/maps", "r");
+  if (!f) return;
+  char line[512];
+  while (fgets(line, sizeof(line), f)) {
+    if (strstr(line, "pairip") || strstr(line, "libc++_shared"))
+      __android_log_print(ANDROID_LOG_ERROR, "SHIM", "MAP: %s", line);
+  }
+  fclose(f);
+}
+
+void* malloc(size_t sz) {
+  if (!initialized) {
+    if (boot_used + sz + 16 < sizeof(boot_buf)) {
+      void* p = boot_buf + boot_used;
+      boot_used += (sz + 15) & ~15UL;
+      return p;
+    }
+    do_init();
+  }
+  void* caller = __builtin_return_address(0);
+  void* p = r_malloc(sz);
+  if (sz >= (32UL<<20)) { bootlog("malloc", sz, caller, p, errno); dump_pairip_maps(); }
+  return p;
+}
+
+void* calloc(size_t n, size_t sz) {
+  if (!initialized) {
+    size_t tot = n * sz;
+    if (boot_used + tot + 16 < sizeof(boot_buf)) {
+      void* p = boot_buf + boot_used;
+      boot_used += (tot + 15) & ~15UL;
+      memset(p, 0, tot);
+      return p;
+    }
+    do_init();
+  }
+  void* caller = __builtin_return_address(0);
+  void* p = r_calloc(n, sz);
+  if (n * sz >= (32UL<<20)) { bootlog("calloc", n*sz, caller, p, errno); dump_pairip_maps(); }
+  return p;
+}
+
+void* realloc(void* old, size_t sz) {
+  if (!initialized) do_init();
+  void* caller = __builtin_return_address(0);
+  void* p = r_realloc(old, sz);
+  if (sz >= (32UL<<20)) { bootlog("realloc", sz, caller, p, errno); dump_pairip_maps(); }
+  return p;
+}
+
+void* mmap(void* addr, size_t len, int prot, int flags, int fd, long off) {
+  if (!initialized) do_init();
+  void* caller = __builtin_return_address(0);
+  void* p = r_mmap(addr, len, prot, flags, fd, off);
+  if (len >= (32UL<<20)) { bootlog("mmap", len, caller, p, errno); dump_pairip_maps(); }
+  return p;
+}
+EOF
+          CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+          ls $CC
+          $CC -O2 -shared -fPIC -o libshim.so shim.c -llog && echo "✅ shim اتبنى arm64" && file libshim.so
+      - name: تنزيل T5
+        run: |
+          curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+          ls -la app.apk
+      - name: محاكي API 34 x86_64 (KVM)
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd -name config.ini -path "*t.avd*" | head -1)
+          sed -i 's/^hw.gpu.enabled=.*/hw.gpu.enabled=yes/' "$CFG" || true
+          sed -i 's/^hw.gpu.mode=.*/hw.gpu.mode=swiftshader_indirect/' "$CFG" || true
+          sed -i 's/^hw.ramSize=.*/hw.ramSize=8192/' "$CFG" || true
+          sed -i 's/^hw.lcd.width=.*/hw.lcd.width=720/' "$CFG" || true
+          sed -i 's/^hw.lcd.height=.*/hw.lcd.height=1520/' "$CFG" || true
+          sed -i 's/^hw.lcd.density=.*/hw.lcd.density=280/' "$CFG" || true
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+          adb shell setenforce 0 || true
+          adb shell getprop ro.debuggable | tee debuggable.txt
+      - name: حقن الشيم + تشغيل + التقاط الأحجام العملاقة
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb push libshim.so /data/local/tmp/libshim.so
+          adb shell chmod 666 /data/local/tmp/libshim.so
+          adb shell "setprop wrap.com.heatherglade.idleguy 'LD_PRELOAD=/data/local/tmp/libshim.so'" || true
+          adb shell getprop wrap.com.heatherglade.idleguy | tee wrap.txt
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          sleep 20
+          adb logcat -d > logcat_full.log
+          grep -a "SHIM" logcat_full.log | head -60 | tee shim.log || echo "مفيش SHIM — الشيم ما اتحملش"
+          sleep 10
+          adb exec-out screencap -p > shot_diag1.png || true
+          adb logcat -d > logcat_full.log
+          PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+          echo "final pid: ${PID:-مات}"
+          echo "${PID:-dead}" > final_pid.txt
+          grep -aiE "bad_alloc|SIGABRT|FATAL|Displayed" logcat_full.log | head -10 || true
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-evidence
+          path: |
+            shim.log
+            logcat_full.log
+            libshim.so
+            shim.c
+            install.log
+            emu.log
+            wrap.txt
+            debuggable.txt
+            final_pid.txt
+            shot_diag1.png
