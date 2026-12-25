@@ -1,0 +1,129 @@
+name: run-mac-arm
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  mac:
+    name: arm64 حقيقي على Apple Silicon
+    runs-on: macos-14
+    timeout-minutes: 55
+    steps:
+      - name: فحص البيئة
+        run: |
+          uname -m
+          ANDROID_HOME=${ANDROID_HOME:-/Users/runner/Library/Android/sdk}
+          echo "SDK=$ANDROID_HOME"
+          ls $ANDROID_HOME/emulator/emulator
+          $ANDROID_HOME/emulator/emulator -version 2>&1 | head -2
+          ls $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+      - name: صورة arm64 API 34
+        run: |
+          ANDROID_HOME=${ANDROID_HOME:-/Users/runner/Library/Android/sdk}
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "system-images;android-34;google_apis;arm64-v8a" 2>&1 | tail -2
+      - name: تنزيل T5
+        run: |
+          curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+          ls -la app.apk && shasum -a 256 app.apk
+      - name: محاكي arm64 حقيقي
+        run: |
+          ANDROID_HOME=${ANDROID_HOME:-/Users/runner/Library/Android/sdk}
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n t -k "system-images;android-34;google_apis;arm64-v8a" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          echo "CFG=$CFG"
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=4096' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i '' "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          grep -E "hw.ramSize|hw.lcd.width|abi.type" "$CFG"
+          nohup $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -accel auto > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 40); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×15s"; B=1; break; }
+            sleep 15
+          done
+          [ "$B" = "1" ] || { tail -50 emu.log; exit 1; }
+          adb shell getprop ro.product.cpu.abilist | tee abilist.txt
+          adb root || true; sleep 2
+      - name: بدون نت + تثبيت + تشغيل + سكرينات
+        run: |
+          ANDROID_HOME=${ANDROID_HOME:-/Users/runner/Library/Android/sdk}
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb shell cmd connectivity airplane-mode enable || true
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          sleep 3
+          { echo "airplane_mode_on=$(adb shell settings get global airplane_mode_on | tr -d '\r')"; adb shell dumpsys connectivity | head -25; } > offline_proof.txt 2>&1 || true
+          head -8 offline_proof.txt
+          adb logcat -c
+          T0=$(date +%s)
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          PID=""
+          for i in $(seq 1 100); do
+            PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+            [ -n "$PID" ] && break
+            sleep 0.1
+          done
+          [ -n "$PID" ] || { echo "مفيش pid"; adb logcat -d > logcat_full.log; exit 0; }
+          echo "pid=$PID"
+          alive() { adb shell "kill -0 $PID 2>/dev/null && echo yes || echo no" | tr -d '\r'; }
+          sleep 8
+          if [ "$(alive)" = "yes" ]; then
+            adb shell "nohup am dumpheap $PID /data/local/tmp/h8 >/dev/null 2>&1 &" || true
+            for i in $(seq 1 45); do
+              SZ=$(adb shell "stat -c %s /data/local/tmp/h8 2>/dev/null" | tr -d '\r')
+              [ -n "$SZ" ] && [ "$SZ" != "0" ] && { echo "hprof=$SZ بعد ${i}s"; break; }
+              sleep 1
+            done
+            adb pull /data/local/tmp/h8 ./h8.hprof 2>/dev/null && echo "hprof نزل ✅"
+            adb shell rm -f /data/local/tmp/h8
+          fi
+          for T in 10 20 40 60 90; do
+            D=$(( T0 + T - $(date +%s) ))
+            [ "$D" -gt 0 ] && sleep $D
+            if [ "$(alive)" = "yes" ]; then
+              adb exec-out screencap -p > shot_${T}s.png && echo "📸 shot_${T}s.png"
+            else
+              echo "مات قبل ${T}s"; break
+            fi
+          done
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          sleep 3
+          adb exec-out screencap -p > shot_final.png || true
+          adb logcat -d > logcat_full.log
+          grep -aiE "Displayed|FATAL|SIGABRT|bad_alloc|w7\.a|Unity |SignatureTamper" logcat_full.log | head -20 || true
+      - name: تحليل الهيب
+        if: always()
+        run: |
+          mkdir dex && unzip -oq app.apk 'classes*.dex' -d dex
+          cat dex/classes*.dex | strings -n 5 | sort -u > pool.txt
+          cat h8.hprof 2>/dev/null | strings -n 5 | sort -u > heap.txt || echo "مفيش heap"
+          echo "════ قيم في الهيب مش في الدكس ════"
+          (sort pool.txt; sort heap.txt) >/dev/null
+          comm -23 <(sort heap.txt) <(sort pool.txt) 2>/dev/null | grep -E '^(_?[a-z][a-z_0-9]{3,45})$' | head -80 || echo "مفيش"
+          echo "════ last_deep_link/_ldl/session_user_engagement ════"
+          grep -aoE 'last_deep_link[a-z_]*|_ldl|session_user_engagement' heap.txt | sort | uniq -c || true
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-arm-real
+          path: |
+            shot_*.png
+            logcat_full.log
+            install.log
+            emu.log
+            offline_proof.txt
+            abilist.txt
+            final_pid.txt
+            h8.hprof
