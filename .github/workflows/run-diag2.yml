@@ -1,0 +1,237 @@
+name: vm-alloc-diag2
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  diag2:
+    name: شيم x86_64 على مستوى المترجم + تقصير تلقائي
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: كومبايل شيم المضيف (x86_64)
+        run: |
+          cat > shim_host.c <<'HEOF'
+          #define _GNU_SOURCE
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <dlfcn.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <stdarg.h>
+          #include <fcntl.h>
+          #include <sys/mman.h>
+
+          static void* (*r_malloc)(size_t);
+          static void* (*r_calloc)(size_t, size_t);
+          static void* (*r_realloc)(void*, size_t);
+          static void* (*r_mmap)(void*, size_t, int, int, int, long);
+          static int initialized = 0;
+          static char boot_buf[262144];
+          static size_t boot_used = 0;
+
+          static void do_init(void) {
+            r_malloc = dlsym(RTLD_NEXT, "malloc");
+            r_calloc = dlsym(RTLD_NEXT, "calloc");
+            r_realloc = dlsym(RTLD_NEXT, "realloc");
+            r_mmap = dlsym(RTLD_NEXT, "mmap");
+            initialized = 1;
+          }
+
+          static void blog(const char* fmt, ...) {
+            va_list ap;
+            va_start(ap, fmt);
+            char buf[512];
+            vsnprintf(buf, sizeof(buf), fmt, ap);
+            va_end(ap);
+            fprintf(stderr, "SHIM %s\n", buf);
+            fflush(stderr);
+          }
+
+          static int maps_logged = 0;
+          static void log_maps_once(void) {
+            if (maps_logged) return;
+            maps_logged = 1;
+            FILE* f = fopen("/proc/self/maps", "r");
+            if (!f) return;
+            char line[512];
+            while (fgets(line, sizeof(line), f)) {
+              if (strstr(line, "pairip") || strstr(line, "ndk_translation") || strstr(line, "libc++_shared"))
+                blog("MAP: %s", line);
+            }
+            fclose(f);
+          }
+
+          void* malloc(size_t sz) {
+            if (!initialized) {
+              if (boot_used + sz + 32 < sizeof(boot_buf)) {
+                void* p = boot_buf + boot_used;
+                boot_used += (sz + 31) & ~31UL;
+                return p;
+              }
+              do_init();
+            }
+            void* caller = __builtin_return_address(0);
+            void* p = r_malloc(sz);
+            if (sz >= (64UL<<20)) {
+              blog("malloc(%lu/0x%lx) caller=%p ret=%p errno=%d", sz, sz, caller, p, errno);
+              log_maps_once();
+            }
+            return p;
+          }
+
+          void* calloc(size_t n, size_t sz) {
+            if (!initialized) {
+              size_t tot = n * sz;
+              if (boot_used + tot + 32 < sizeof(boot_buf)) {
+                void* p = boot_buf + boot_used;
+                boot_used += (tot + 31) & ~31UL;
+                memset(p, 0, tot);
+                return p;
+              }
+              do_init();
+            }
+            void* caller = __builtin_return_address(0);
+            void* p = r_calloc(n, sz);
+            if (n * sz >= (64UL<<20)) {
+              blog("calloc(%lu*%lu=0x%lx) caller=%p ret=%p errno=%d", n, sz, n*sz, caller, p, errno);
+              log_maps_once();
+            }
+            return p;
+          }
+
+          void* realloc(void* old, size_t sz) {
+            if (!initialized) do_init();
+            void* caller = __builtin_return_address(0);
+            void* p = r_realloc(old, sz);
+            if (sz >= (64UL<<20)) {
+              blog("realloc(0x%lx) caller=%p ret=%p errno=%d", sz, caller, p, errno);
+              log_maps_once();
+            }
+            return p;
+          }
+
+          void* mmap(void* addr, size_t len, int prot, int flags, int fd, long off) {
+            if (!initialized) do_init();
+            void* caller = __builtin_return_address(0);
+            void* p = r_mmap(addr, len, prot, flags, fd, off);
+            if (len >= (64UL<<20)) {
+              blog("mmap(len=0x%lx prot=%d flags=%d) caller=%p ret=%p errno=%d", len, prot, flags, caller, p, errno);
+              log_maps_once();
+              if (p == MAP_FAILED && (flags & MAP_ANONYMOUS) && len >= (256UL<<20)) {
+                size_t tryl = len;
+                while (tryl > (64UL<<20)) {
+                  tryl >>= 1;
+                  p = r_mmap(addr, tryl, prot, flags, fd, off);
+                  blog("  CLAMP-TRY 0x%lx → ret=%p errno=%d", tryl, p, errno);
+                  if (p != MAP_FAILED) break;
+                }
+                if (p != MAP_FAILED) blog("  ✅ CLAMPED 0x%lx → 0x%lx (نصّفنا الحجز)", len, tryl);
+              }
+            }
+            return p;
+          }
+          HEOF
+          gcc -O2 -shared -fPIC -o libshim64.so shim_host.c -ldl && echo "✅ shim x86_64 اتبنى" && file libshim64.so
+      - name: تنزيل T5
+        run: |
+          curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+          ls -la app.apk
+      - name: محاكي API 34 x86_64 (KVM)
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          echo "CFG=$CFG"
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+          adb shell setenforce 0 || true
+      - name: حقن الشيم + تشغيل + سكرينات + hprof
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb push libshim64.so /data/local/tmp/libshim64.so
+          adb shell chmod 666 /data/local/tmp/libshim64.so
+          adb shell "setprop wrap.com.heatherglade.idleguy 'LD_PRELOAD=/data/local/tmp/libshim64.so'" || true
+          adb shell getprop wrap.com.heatherglade.idleguy | tee wrap.txt
+          adb logcat -c
+          adb shell "logcat -G 4M" || true
+          T0=$(date +%s)
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          PID=""
+          for i in $(seq 1 100); do
+            PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+            [ -n "$PID" ] && break
+            sleep 0.1
+          done
+          echo "pid=${PID:-مفيش}" | tee final_pid.txt
+          alive() { adb shell "kill -0 $PID 2>/dev/null && echo yes || echo no" | tr -d '\r'; }
+          sleep 10
+          if [ -n "$PID" ] && [ "$(alive)" = "yes" ]; then
+            adb shell "nohup am dumpheap $PID /data/local/tmp/h8 >/dev/null 2>&1 &" || true
+            for i in $(seq 1 50); do
+              SZ=$(adb shell "stat -c %s /data/local/tmp/h8 2>/dev/null" | tr -d '\r')
+              [ -n "$SZ" ] && [ "$SZ" != "0" ] && { echo "hprof=$SZ بعد ${i}s"; break; }
+              sleep 1
+            done
+            adb pull /data/local/tmp/h8 ./h8.hprof 2>/dev/null && echo "✅ hprof نزل"
+            adb shell rm -f /data/local/tmp/h8
+          fi
+          for T in 10 25 45 70 100; do
+            D=$(( T0 + T - $(date +%s) ))
+            [ "$D" -gt 0 ] && sleep $D
+            if [ -n "$PID" ] && [ "$(alive)" = "yes" ]; then
+              adb exec-out screencap -p > shot_${T}s.png && echo "📸 shot_${T}s.png"
+            else
+              echo "مات قبل ${T}s"; break
+            fi
+          done
+          sleep 2
+          adb exec-out screencap -p > shot_final.png || true
+          adb logcat -d > logcat_full.log
+          adb shell "dmesg 2>/dev/null | tail -200" > dmesg.txt || true
+          # SHIM يجي على stderr لعملية المترجم — نجيبه من logcat (stderr بيمشي لlogcat في emulator) أو من dmesg
+          grep -a "SHIM" logcat_full.log | head -80 | tee shim.log || echo "مفيش SHIM في logcat"
+          grep -aiE "bad_alloc|SIGABRT|FATAL|Displayed|Unity" logcat_full.log | grep -av "com.android" | head -15 || true
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag2-evidence
+          path: |
+            shim.log
+            logcat_full.log
+            dmesg.txt
+            libshim64.so
+            shim_host.c
+            install.log
+            emu.log
+            wrap.txt
+            final_pid.txt
+            shot_*.png
+            h8.hprof
