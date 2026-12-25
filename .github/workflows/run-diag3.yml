@@ -1,0 +1,165 @@
+name: vm-diag3
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  strace-wrap:
+    name: wrap بـ strace (من غير شيم)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: تنزيل T5
+        run: curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk' && ls -la app.apk
+      - name: محاكي API 34 x86_64 (KVM)
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+          adb shell setenforce 0 || true
+          adb shell which strace | tee strace_path.txt || echo "مفيش strace على الصورة"
+      - name: strace عبر wrap + تشغيل
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb shell "rm -f /data/local/tmp/strace.txt; touch /data/local/tmp/strace.txt; chmod 666 /data/local/tmp/strace.txt"
+          S=$(adb shell which strace | tr -d '\r')
+          echo "strace=$S"
+          if [ -n "$S" ]; then
+            adb shell "setprop wrap.com.heatherglade.idleguy '$S -f -e trace=mmap,munmap,brk,openat,open -o /data/local/tmp/strace.txt'" || true
+            adb shell getprop wrap.com.heatherglade.idleguy | tee wrap.txt
+          fi
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          sleep 20
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          cat final_pid.txt
+          adb exec-out screencap -p > shot_strace.png || true
+          adb logcat -d > logcat_full.log
+          grep -aE "bad_alloc|Abort|SIGABRT|has died|Displayed" logcat_full.log | head -8 || true
+          adb pull /data/local/tmp/strace.txt ./strace.txt 2>/dev/null && echo "strace نزل: $(stat -c %s strace.txt) بايت" || echo "strace ما نزلش"
+          if [ -f strace.txt ]; then
+            echo "═══ أكبر mmap ═══"
+            grep -aoE 'mmap\(0x0, [0-9]+' strace.txt | sort -t' ' -k3 -n | tail -8
+            echo "═══ mmap فشلت ═══"
+            grep -aE "mmap\(.*\) *= *-1" strace.txt | head -20
+            echo "═══ brk ═══"
+            grep -aE "brk\(0x0\)|brk\(.*\) *= *-1" strace.txt | tail -5
+          fi
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag3-strace
+          path: |
+            strace.txt
+            strace_path.txt
+            logcat_full.log
+            install.log
+            emu.log
+            wrap.txt
+            final_pid.txt
+            shot_strace.png
+
+  shim-ctor:
+    name: شيم constructor-فقط (عزل العطل)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: NDK + شيم constructor فقط
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          ls $SDK/ndk/ 2>/dev/null || sdkmanager "ndk;26.3.11579264" 2>&1 | tail -1
+          NDK=$(ls -d $SDK/ndk/*/ | head -1)
+          cat > ctor.c <<'CEOF'
+          #include <android/log.h>
+          __attribute__((constructor)) static void hi(void) {
+            __android_log_print(ANDROID_LOG_ERROR, "SHIM", "✅ الشيم اتحمل في العملية");
+          }
+          CEOF
+          CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang
+          $CC -O2 -shared -fPIC -o libctor.so ctor.c -llog && file libctor.so && echo "✅ ctor اتبنى"
+      - name: تنزيل T5
+        run: curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+      - name: محاكي
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+          adb shell setenforce 0 || true
+      - name: حقن ctor + تشغيل
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb push libctor.so /data/local/tmp/libctor.so
+          adb shell chmod 666 /data/local/tmp/libctor.so
+          adb shell "setprop wrap.com.heatherglade.idleguy 'LD_PRELOAD=/data/local/tmp/libctor.so'"
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          sleep 20
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          cat final_pid.txt
+          adb logcat -d > logcat_full.log
+          grep -a "SHIM" logcat_full.log | tee shim.log || echo "مفيش SHIM"
+          grep -aE "bad_alloc|Abort|has died|wrapped process" logcat_full.log | head -8 || true
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag3-ctor
+          path: |
+            shim.log
+            logcat_full.log
+            install.log
+            final_pid.txt
+            libctor.so
