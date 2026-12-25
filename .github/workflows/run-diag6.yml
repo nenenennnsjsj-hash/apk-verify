@@ -1,0 +1,110 @@
+name: vm-diag6
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  diag6:
+    name: شيم mmap بsyscall مباشر (بدون dlsym ولا constructor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: NDK + شيم4
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          ls $SDK/ndk/ 2>/dev/null || sdkmanager "ndk;26.3.11579264" 2>&1 | tail -1
+          NDK=$(ls -d $SDK/ndk/*/ | head -1)
+          cat > shim4.c <<'SEOF'
+          #define _GNU_SOURCE
+          #include <stdio.h>
+          #include <errno.h>
+          #include <unistd.h>
+          #include <sys/syscall.h>
+          #include <sys/mman.h>
+          #include <android/log.h>
+
+          void* mmap(void* a, size_t l, int prot, int fl, int fd, long off) {
+            void* p = (void*)syscall(SYS_mmap, a, l, prot, fl, fd, off);
+            if (l >= (64UL<<20))
+              __android_log_print(ANDROID_LOG_ERROR, "SHIM4",
+                "mmap(0x%lx = %luMB) prot=%d fl=%d fd=%d caller=%p ret=%p errno=%d",
+                (unsigned long)l, l >> 20, prot, fl, fd,
+                __builtin_return_address(0), p, errno);
+            return p;
+          }
+          SEOF
+          X86=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang
+          $X86 -O2 -shared -fPIC -o libshim4.so shim4.c -llog && echo "✅ shim4 اتبنى" && file libshim4.so | head -1
+      - name: تنزيل T5
+        run: curl -sL -o app.apk 'https://github.com/nenenennnsjsj-hash/apk-verify/releases/download/OFFLINE-final/IdleGuy-T5.apk'
+      - name: محاكي API 34 x86_64
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" 2>&1 | tail -1
+          echo no | avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6 --force 2>&1 | tail -1
+          mkdir -p $HOME/.android/avd
+          cp -a $HOME/.config/.android/avd/. $HOME/.android/avd/ 2>/dev/null || true
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          CFG=$(find $HOME/.android/avd $HOME/.config/.android/avd -name config.ini -path "*t.avd*" 2>/dev/null | head -1)
+          for kv in 'hw.gpu.enabled=yes' 'hw.gpu.mode=swiftshader_indirect' 'hw.ramSize=8192' 'hw.lcd.width=720' 'hw.lcd.height=1520' 'hw.lcd.density=280'; do
+            k=${kv%%=*}
+            sed -i "s/^$k=.*/$kv/" "$CFG" 2>/dev/null || true
+            grep -q "^$k=" "$CFG" || echo "$kv" >> "$CFG"
+          done
+          nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 8192 -cores 4 -accel on > emu.log 2>&1 &
+          adb start-server >/dev/null 2>&1
+          B=0
+          for i in $(seq 1 45); do
+            b=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$b" = "1" ] && { echo "اقلع بعد $i×20s"; B=1; break; }
+            sleep 20
+          done
+          [ "$B" = "1" ] || { tail -30 emu.log; exit 1; }
+          adb root || true; sleep 2
+          adb shell setenforce 0 || true
+      - name: شيم4 + تشغيل + VmPeak متوازي
+        run: |
+          SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export PATH=$SDK/platform-tools:$PATH
+          PKG=com.heatherglade.idleguy
+          adb install -r app.apk 2>&1 | tee install.log
+          adb push libshim4.so /data/local/tmp/libshim4.so
+          adb shell chmod 666 /data/local/tmp/libshim4.so
+          adb shell "setprop wrap.com.heatherglade.idleguy 'LD_PRELOAD=/data/local/tmp/libshim4.so'"
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+          : > vmsample.txt
+          for i in $(seq 1 40); do
+            PID=$(adb shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+            if [ -n "$PID" ]; then
+              L=$(adb shell "cat /proc/$PID/status 2>/dev/null | grep -E 'VmSize|VmPeak|VmRSS'" | tr '\n' ' ')
+              echo "t=$i pid=$PID $L" >> vmsample.txt
+            fi
+            sleep 0.05
+          done
+          sleep 10
+          adb shell pidof $PKG > final_pid.txt 2>/dev/null || echo dead > final_pid.txt
+          cat final_pid.txt
+          adb logcat -d > logcat_full.log
+          grep -a "SHIM4" logcat_full.log | tee shim4.log | head -50 || echo "مفيش SHIM4"
+          echo "═══ bad_alloc ═══"
+          grep -aE "bad_alloc|Abort message|has died" logcat_full.log | head -6 || true
+          echo "═══ VmPeak ═══"
+          head -15 vmsample.txt
+      - name: أرتيفاكت
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag6-evidence
+          path: |
+            shim4.log
+            vmsample.txt
+            logcat_full.log
+            install.log
+            emu.log
+            final_pid.txt
+            libshim4.so
